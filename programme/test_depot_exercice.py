@@ -16,6 +16,7 @@ from rest_framework.test import APIClient
 
 from comptes.models import User
 
+from .exercice_serializers import matiere_resolvable
 from .models import Cycle, Matiere, Niveau, Programme, Serie
 
 URL = "/api/eleve/resoudre/"
@@ -51,9 +52,13 @@ class DepotExerciceTests(TestCase):
         maths = Matiere.objects.create(nom="Mathématiques")
         physique = Matiere.objects.create(nom="Physique")
         histoire = Matiere.objects.create(nom="Histoire")
+        chimie = Matiere.objects.create(nom="Chimie")
+        svt = Matiere.objects.create(nom="SVT")
 
         cls.maths_c = Programme.objects.create(matiere=maths, niveau=tle, serie=cls.serie_c)
         cls.physique_c = Programme.objects.create(matiere=physique, niveau=tle, serie=cls.serie_c)
+        cls.chimie_c = Programme.objects.create(matiere=chimie, niveau=tle, serie=cls.serie_c)
+        cls.svt_c = Programme.objects.create(matiere=svt, niveau=tle, serie=cls.serie_c)
         cls.histoire_c = Programme.objects.create(matiere=histoire, niveau=tle, serie=cls.serie_c)
         cls.maths_d = Programme.objects.create(matiere=maths, niveau=tle, serie=cls.serie_d)
 
@@ -145,9 +150,22 @@ class DepotExerciceTests(TestCase):
         reponse = self.deposer(enonce="a" * LONGUEUR_MAX_ENONCE)
         self.assertEqual(reponse.status_code, 200, reponse.content)
 
-    def test_physique_est_accessible_comme_les_autres_matieres(self):
-        reponse = self.deposer(programme=self.physique_c.id, enonce="Un solide glisse…")
-        self.assertEqual(reponse.status_code, 200, reponse.content)
+    def test_physique_chimie_svt_sont_refusees_pour_la_resolution(self):
+        # La résolution assistée n'est ouverte qu'aux Mathématiques (MATIERES_RESOLUTION_OUVERTES) : le serveur
+        # refuse un POST direct pour une autre matière de la classe, sans lecture ni appel IA.
+        for nom, programme in (("Physique", self.physique_c), ("Chimie", self.chimie_c), ("SVT", self.svt_c)):
+            with self.subTest(matiere=nom):
+                reponse = self.deposer(programme=programme.id, enonce="Un solide glisse…")
+                self.assertEqual(reponse.status_code, 400, reponse.content)
+                self.assertIn("pas disponible pour cette matière", self.messages(reponse, "programme"))
+
+    def test_matiere_resolvable_n_accepte_que_les_mathematiques(self):
+        for nom, attendu in (
+            ("Mathématiques", True), ("mathematiques", True), ("Physique", False), ("Physique-Chimie", False),
+            ("Chimie", False), ("SVT", False), ("Sciences de la vie et de la Terre", False), ("", False),
+        ):
+            with self.subTest(nom=nom):
+                self.assertEqual(matiere_resolvable(nom), attendu)
 
     # --- Fichiers invalides ------------------------------------------------
 

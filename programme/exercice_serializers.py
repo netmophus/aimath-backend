@@ -66,16 +66,18 @@ def _decrire(fichier) -> dict:
     return {"nom": _nom_affichable(fichier), "type": detecter_type_reel(entete), "taille": fichier.size}
 
 
+# Matières pour lesquelles la résolution assistée est OUVERTE (préfixes du nom, accents et casse ignorés).
+# Miroir de RESOLUTION_DISPONIBLE dans lib/resoudre.ts (frontend) : pour rouvrir Physique, Chimie ou SVT,
+# ajouter ici "phys", "chim", "svt" ou "sciences de la vie" ET passer la matière à true côté frontend.
+MATIERES_RESOLUTION_OUVERTES = ("math",)
+
+
 def matiere_resolvable(nom_matiere: str) -> bool:
-    """Mathématiques, Physique, Chimie, SVT (mêmes règles de reconnaissance
-    que matiereResolvable dans lib/resoudre.ts, accents et casse ignorés)."""
+    """Vrai si la résolution assistée est ouverte pour cette matière (aujourd'hui : Mathématiques seulement).
+    Reconnaissance par nom, comme matiereResolvable dans lib/resoudre.ts."""
     nom = unicodedata.normalize("NFD", nom_matiere or "")
     nom = "".join(c for c in nom if not unicodedata.combining(c)).strip().lower()
-    return bool(
-        nom.startswith(("math", "phys", "chim"))
-        or nom == "svt"
-        or nom.startswith("sciences de la vie")
-    )
+    return nom.startswith(MATIERES_RESOLUTION_OUVERTES)
 
 
 class DepotExerciceSerializer(serializers.Serializer):

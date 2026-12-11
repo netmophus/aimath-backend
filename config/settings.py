@@ -126,12 +126,27 @@ STATIC_URL = 'static/'
 # hashés + gzip/brotli, sûr à mettre en cache indéfiniment côté navigateur.
 STATIC_ROOT = BASE_DIR / 'staticfiles'
 STORAGES = {
+    # Stockage des FileField (MEDIA_ROOT). Sans cette entrée, Django n'a AUCUN
+    # stockage "default" dès que STORAGES est redéfini : toute écriture de
+    # fichier échouerait (InvalidStorageError).
+    'default': {
+        'BACKEND': 'django.core.files.storage.FileSystemStorage',
+    },
     'staticfiles': {
         'BACKEND': 'whitenoise.storage.CompressedManifestStaticFilesStorage',
     },
 }
-MEDIA_URL = '/media/'
-MEDIA_ROOT = BASE_DIR / 'media'
+# Médias : en production (Softlink Cloud), MEDIA_ROOT est le dossier PUBLIC du
+# volume persistant (ex. /media/public, servi directement par le serveur de
+# fichiers sous MEDIA_URL) et MEDIA_PRIVATE_ROOT le dossier PRIVÉ voisin
+# (/media/private), jamais servi directement : uniquement par une vue
+# authentifiée. Sans variable, le comportement historique est inchangé.
+MEDIA_URL = config('MEDIA_URL', default='/media/')
+MEDIA_ROOT = Path(config('MEDIA_ROOT', default=str(BASE_DIR / 'media')))
+MEDIA_PRIVATE_ROOT = Path(config('MEDIA_PRIVATE_ROOT', default=str(BASE_DIR / 'media_private')))
+# Fichiers créés rw pour le groupe 1500 (serveur de fichiers en lecture seule)
+FILE_UPLOAD_PERMISSIONS = 0o640
+FILE_UPLOAD_DIRECTORY_PERMISSIONS = 0o2750
 
 # Cloudinary (photo de profil élève, comptes.User.photo — voir ce champ).
 # Le système de fichiers d'Heroku est éphémère : les fichiers uploadés

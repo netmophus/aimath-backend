@@ -1,0 +1,21 @@
+# Serveur de fichiers publics — à créer dans Coolify comme application
+# "Docker Compose" (ou "Dockerfile" avec le dossier serveur_fichiers/).
+# Ne monte QUE le dossier public : private/ est inaccessible à ce conteneur.
+services:
+  fichiers:
+    build: ./serveur_fichiers
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    group_add:
+      - "1500"                 # lit les fichiers 0640 du groupe fahimta-media
+    volumes:
+      - /srv/softlink/fahimta/media/public:/srv/media/public:ro
+    # Le repli /images/ -> frontend utilise le nom DNS "frontend" : le service
+    # frontend Coolify doit être joignable sous cet alias réseau (voir guide §5).
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 3s
+      retries: 3

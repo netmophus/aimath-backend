@@ -1,0 +1,22 @@
+# Secrets et environnement local : jamais dans l'image
+.env
+.env.*
+!.env.example
+venv/
+.venv/
+__pycache__/
+*.pyc
+db.sqlite3
+*.sqlite3
+# Fichiers générés / volumes (jamais figés dans l'image)
+staticfiles/
+media/
+media_private/
+# Dépôt et outils
+.git/
+.gitignore
+.idea/
+.vscode/
+*.log
+# NOTE : data/ (glossaires) et les DONNEES_import_*.py restent dans l'image
+# (utilisés par les commandes d'import). Aucune ressource pédagogique n'est exclue.

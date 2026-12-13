@@ -17,7 +17,10 @@ Including another URLconf
 from django.contrib import admin
 from django.urls import include, path
 
+from .sante import sante
+
 urlpatterns = [
+    path('api/sante/', sante, name='sante'),
     path('admin/', admin.site.urls),
     path('api/auth/', include('comptes.urls')),
     path('api/admin/', include('comptes.admin_urls')),

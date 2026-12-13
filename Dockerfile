@@ -7,6 +7,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
 
+# curl : requis par la sonde de disponibilité de Coolify (GET /api/sante/, qui vérifie aussi PostgreSQL).
+RUN apt-get update && apt-get install -y --no-install-recommends curl && rm -rf /var/lib/apt/lists/*
+
 # UID/GID 1500 = propriétaire du volume média (/srv/softlink/fahimta/media).
 RUN groupadd --gid 1500 fahimta \
  && useradd --uid 1500 --gid 1500 --no-create-home --shell /usr/sbin/nologin fahimta

@@ -53,6 +53,8 @@ INSTALLED_APPS = [
 AUTH_USER_MODEL = 'comptes.User'
 
 MIDDLEWARE = [
+    # Verrou de la recette (inactif tant que RECETTE_CLE_ACCES est absente) : tout en haut.
+    'config.acces_recette.AccesRecetteMiddleware',
     'corsheaders.middleware.CorsMiddleware',          # doit être haut
     'django.middleware.security.SecurityMiddleware',
     # Juste après SecurityMiddleware (exigence Whitenoise) : sert les
@@ -198,7 +200,16 @@ CORS_ALLOWED_ORIGINS = [
 # nécessaire sur Heroku (et la plupart des PaaS) : le routeur termine le
 # HTTPS et relaie en HTTP en interne avec cet en-tête — sans ce réglage,
 # Django croit chaque requête non sécurisée et SECURE_SSL_REDIRECT boucle.
+# Clé d'accès de la RECETTE (voir config/acces_recette.py). Vide = verrou inactif (production Heroku).
+# Définie, elle doit faire 32 caractères minimum : sinon le démarrage échoue (jamais de verrou faible).
+RECETTE_CLE_ACCES = config('RECETTE_CLE_ACCES', default='')
+if RECETTE_CLE_ACCES and len(RECETTE_CLE_ACCES) < 32:
+    from django.core.exceptions import ImproperlyConfigured
+    raise ImproperlyConfigured("RECETTE_CLE_ACCES doit contenir au moins 32 caractères.")
+
 if not DEBUG:
+    # La sonde /api/sante/ est appelée en http depuis le conteneur : pas de redirection https pour elle seule.
+    SECURE_REDIRECT_EXEMPT = [r'^api/sante/$']
     SECURE_SSL_REDIRECT = True
     SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
     SESSION_COOKIE_SECURE = True

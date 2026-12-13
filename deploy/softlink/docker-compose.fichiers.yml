@@ -12,8 +12,8 @@ services:
       - "1500"                 # lit les fichiers 0640 du groupe fahimta-media
     volumes:
       - /srv/softlink/fahimta/media/public:/srv/media/public:ro
-    # Le repli /images/ -> frontend utilise le nom DNS "frontend" : le service
-    # frontend Coolify doit être joignable sous cet alias réseau (voir guide §5).
+    # Le repli /images/ -> frontend utilise l'alias réseau "fahimta-frontend" (réglage Coolify custom_network_aliases) : le service
+    # frontend Coolify doit être joignable sous cet alias (voir guide §5).
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
       interval: 30s

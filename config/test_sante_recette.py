@@ -41,7 +41,7 @@ class VerrouRecetteTests(TestCase):
 
     @override_settings(RECETTE_CLE_ACCES=CLE)
     def test_refuse_mauvaise_cle_et_admin_et_statiques(self):
-        for chemin in ("/api/eleve/aide/demandes/", "/admin/login/", "/api/auth/login/", "/api/nita/callback/"):
+        for chemin in ("/api/eleve/aide/demandes/", "/admin/login/", "/api/auth/login/"):
             r = self.client.get(chemin, HTTP_X_FAHIMTA_ACCES="y" * 40)
             self.assertEqual(r.status_code, 403, chemin)
 
@@ -49,6 +49,14 @@ class VerrouRecetteTests(TestCase):
     def test_accepte_bonne_cle(self):
         r = self.client.get("/api/eleve/aide/demandes/", HTTP_X_FAHIMTA_ACCES=CLE)
         self.assertEqual(r.status_code, 401)   # passe le verrou, puis refus d'authentification normal
+
+    @override_settings(RECETTE_CLE_ACCES=CLE)
+    def test_callback_nita_atteint_sans_en_tete_mais_rien_d_autre_nita(self):
+        r = self.client.post("/api/nita/callback/", {"requestId": "inconnu"}, content_type="application/json")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json(), {"detail": "requestId inconnu."})   # a passé le verrou ; aucun crédit possible
+        for chemin in ("/api/nita/callback", "/api/nita/callback/x/", "/api/nita/mock/confirmer/", "/api/eleve/nita/verifier/"):
+            self.assertEqual(self.client.post(chemin).status_code, 403, chemin)
 
     @override_settings(RECETTE_CLE_ACCES=CLE)
     def test_sonde_toujours_libre(self):
@@ -76,7 +84,7 @@ def _routes(patterns, prefix=""):
 class VerrouCouvreToutesLesRoutesTests(TestCase):
     def test_aucune_route_ne_repond_sans_la_cle(self):
         from config.urls import urlpatterns
-        chemins = sorted(set(_routes(urlpatterns)) - {"/api/sante/"})
+        chemins = sorted(set(_routes(urlpatterns)) - {"/api/sante/", "/api/nita/callback/"})   # seules routes libres (voir CHEMINS_LIBRES)
         self.assertGreater(len(chemins), 100)          # on couvre bien l'ensemble de l'API
         for chemin in chemins:
             for methode in ("get", "post", "put", "patch", "delete", "options"):

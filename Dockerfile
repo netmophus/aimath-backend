@@ -39,4 +39,6 @@ VOLUME ["/media"]
 
 # Équivalent de la ligne `web:` du Procfile. `migrate` n'est PAS lancé ici :
 # il est exécuté à part avec le compte fahimta_migration (voir le guide).
-CMD ["sh", "-c", "exec gunicorn config.wsgi --bind 0.0.0.0:${PORT} --workers ${WEB_CONCURRENCY:-2} --worker-class gthread --threads 4 --timeout 55 --graceful-timeout 25 --max-requests 1000 --max-requests-jitter 100 --access-logfile -"]
+# COMMANDE_PROCESSUS (optionnelle) remplace le serveur web : une seconde application Coolify construite avec ce même Dockerfile
+# y met par ex. `python manage.py traiter_taches_ia` pour en faire un worker. Absente (cas du backend) : gunicorn, comme avant.
+CMD ["sh", "-c", "if [ -n \"$COMMANDE_PROCESSUS\" ]; then exec $COMMANDE_PROCESSUS; fi; exec gunicorn config.wsgi --bind 0.0.0.0:${PORT} --workers ${WEB_CONCURRENCY:-2} --worker-class gthread --threads 4 --timeout 55 --graceful-timeout 25 --max-requests 1000 --max-requests-jitter 100 --access-logfile -"]

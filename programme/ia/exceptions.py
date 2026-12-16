@@ -79,6 +79,20 @@ class IANonAutorisee(RefusBudget):
     message = "Service IA indisponible."
 
 
+MESSAGE_ABONNEMENT_REQUIS = (
+    "FAHIMTA IA est réservée aux élèves disposant d'un abonnement actif. Active ou renouvelle ton abonnement "
+    "pour bénéficier de la correction intelligente et de ton professeur IA."
+)
+
+
+class AbonnementRequis(RefusBudget):
+    """Abonnement absent ou expiré : aucune opération IA payante (ni mise en file, ni appel fournisseur)."""
+
+    statut_http = 403
+    code = "abonnement_requis"
+    message = MESSAGE_ABONNEMENT_REQUIS
+
+
 class OperationDejaEnCours(RefusBudget):
     statut_http = 409
     code = "deja_en_cours"

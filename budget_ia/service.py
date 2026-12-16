@@ -39,6 +39,7 @@ from programme.ia.exceptions import (
     IAConfigurationInvalide,
     IADesactivee,
     IANonAutorisee,
+    AbonnementRequis,
     LimiteExerciceAtteinte,
     LimiteInteractionsAtteinte,
     LimiteJourAtteinte,
@@ -247,6 +248,9 @@ def ouvrir(*, fonctionnalite: str, modele: str, tokens_entree: int, tokens_sorti
     if pour_un_eleve and acces.mode_pilote() and not acces.compte_autorise(ctx.utilisateur_id):
         # Mode pilote : dernier verrou, valable aussi pour une tâche différée exécutée par le worker.
         raise IANonAutorisee()
+    if pour_un_eleve and not acces.abonnement_valide(ctx.utilisateur_id):
+        # Dernier verrou, valable aussi pour une tâche différée exécutée par le worker : abonnement expiré ou absent.
+        raise AbonnementRequis()
 
     mois, jour = mois_et_jour()
     plein = False

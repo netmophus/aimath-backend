@@ -81,6 +81,12 @@ def correction_activee(utilisateur_id: int | None = None) -> bool:
     return fonction_ouverte(settings.IA_CORRECTION_ACTIVE, settings.IA_CORRECTION_DEV_SEULEMENT, utilisateur_id)
 
 
+def correction_abonnement_requis(utilisateur_id: int | None = None) -> bool:
+    from budget_ia.acces import abonnement_requis
+
+    return abonnement_requis(settings.IA_CORRECTION_ACTIVE, settings.IA_CORRECTION_DEV_SEULEMENT, utilisateur_id)
+
+
 # --- Admissibilité ----------------------------------------------------------
 
 def verifier_admissibilite(analyse: dict, matiere_programme: str) -> None:

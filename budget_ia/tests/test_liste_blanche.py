@@ -37,7 +37,8 @@ class RegleDAccesTests(BaseAsync):
         for dev, debug, attendu in ((True, False, False), (False, False, True), (True, True, True)):
             with override_settings(IA_COMPTES_AUTORISES=[], IA_LECTURE_DEV_SEULEMENT=dev, DEBUG=debug):
                 self.assertEqual(lecture.lecture_activee(self.eleve.id), attendu)
-                self.assertEqual(lecture.lecture_activee(), attendu)       # appel sans identité, comme avant
+                # Sans identité : fermé (l'abonnement est exigé, donc une identité est nécessaire) ; plus d'exception « comme avant ».
+                self.assertFalse(lecture.lecture_activee())
                 self.assertFalse(acces.mode_pilote())
 
     def test_mode_pilote_ouvre_les_comptes_listes_meme_sans_debug_ni_dev_seulement(self):

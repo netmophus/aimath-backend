@@ -109,6 +109,13 @@ def lecture_activee(utilisateur_id: int | None = None) -> bool:
     return fonction_ouverte(settings.IA_LECTURE_ACTIVE, settings.IA_LECTURE_DEV_SEULEMENT, utilisateur_id)
 
 
+def lecture_abonnement_requis(utilisateur_id: int | None = None) -> bool:
+    """Vrai si la lecture serait ouverte à ce compte et que seul son abonnement (absent ou expiré) la lui refuse."""
+    from budget_ia.acces import abonnement_requis
+
+    return abonnement_requis(settings.IA_LECTURE_ACTIVE, settings.IA_LECTURE_DEV_SEULEMENT, utilisateur_id)
+
+
 def cle_matiere(nom: str) -> str | None:
     """« Mathématiques » → « mathematiques », « SVT » → « svt »… (None si hors périmètre)."""
     import unicodedata

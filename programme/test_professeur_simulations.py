@@ -5,10 +5,12 @@ On vérifie les DONNÉES RÉELLEMENT RENVOYÉES par l'API (corps JSON bruts), pa
 Aucun appel IA ni réseau réel : plan et retours scriptés (FauxProfesseur), Wolfram simulé.
 """
 
+from datetime import timedelta
 import copy
 import json
 from unittest import mock
 
+from django.utils import timezone
 from django.core.cache import cache
 from django.test import SimpleTestCase, TestCase, override_settings
 from rest_framework.test import APIClient
@@ -67,7 +69,7 @@ class ProfesseurSimulationsTests(TestCase):
     @classmethod
     def _eleve(cls, tel):
         return User.objects.create_user(tel, password="Motdepasse-2026", prenom="E", nom="L", role=User.Role.ELEVE,
-                                        statut=User.Statut.ACTIF, niveau=cls.tle, serie=cls.serie)
+                                        statut=User.Statut.ACTIF, niveau=cls.tle, serie=cls.serie, abonnement_actif_jusqu_au=timezone.localdate() + timedelta(days=30))
 
     def setUp(self):
         cache.clear()

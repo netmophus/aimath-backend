@@ -94,6 +94,19 @@ def professeur_actif(utilisateur_id: int | None = None) -> bool:
     return fonction_ouverte(settings.IA_PROF_ACTIVE, settings.IA_PROF_DEV_SEULEMENT, utilisateur_id)
 
 
+def professeur_consultable(utilisateur_id: int | None = None) -> bool:
+    """Consulter une séance déjà ouverte (lecture seule, aucun coût) : mêmes règles qu'avant, sans exiger l'abonnement."""
+    from budget_ia.acces import ouverte_hors_abonnement
+
+    return ouverte_hors_abonnement(settings.IA_PROF_ACTIVE, settings.IA_PROF_DEV_SEULEMENT, utilisateur_id)
+
+
+def professeur_abonnement_requis(utilisateur_id: int | None = None) -> bool:
+    from budget_ia.acces import abonnement_requis
+
+    return abonnement_requis(settings.IA_PROF_ACTIVE, settings.IA_PROF_DEV_SEULEMENT, utilisateur_id)
+
+
 # --------------------------------------------------------------------------
 #  Stockage
 # --------------------------------------------------------------------------

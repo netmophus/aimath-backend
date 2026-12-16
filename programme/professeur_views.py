@@ -32,7 +32,7 @@ from budget_ia.http import reponse_refus
 from traitement_ia.mixin import VueAsynchrone
 from traitement_ia.service import DemandeTache
 
-from .ia.exceptions import IAConfigurationInvalide, IAErreur, IAQuotaDepasse, IATimeout, RefusBudget
+from .ia.exceptions import AbonnementRequis, IAConfigurationInvalide, IAErreur, IAQuotaDepasse, IATimeout, RefusBudget
 from .lecture_exercice import ContexteProgramme, LectureTropLongue
 from .professeur import seance
 from .professeur.reponses import LONGUEUR_MAX_REPONSE
@@ -100,6 +100,8 @@ class _BaseView(APIView):
         )
 
     def _garde(self, request):
+        if seance.professeur_abonnement_requis(request.user.id):
+            return reponse_refus(AbonnementRequis())
         if not seance.professeur_actif(request.user.id):
             return _erreur("Le Professeur particulier n'est pas encore disponible.", status.HTTP_503_SERVICE_UNAVAILABLE, "professeur_desactive")
         return None
@@ -211,8 +213,9 @@ class _SeanceView(_BaseView):
 
 class SeanceDetailView(_SeanceView):
     def get(self, request, id):
-        if (refus := self._garde(request)) is not None:
-            return refus
+        # Consultation seule (aucun appel IA, aucun coût) : une séance déjà ouverte reste lisible après l'expiration de l'abonnement.
+        if not seance.professeur_consultable(request.user.id):
+            return _erreur("Le Professeur particulier n'est pas encore disponible.", status.HTTP_503_SERVICE_UNAVAILABLE, "professeur_desactive")
         return self._executer(lambda: _reponse_etat(self._charger(request, id)))
 
 

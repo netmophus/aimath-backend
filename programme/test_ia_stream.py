@@ -8,11 +8,13 @@ Aucun appel réseau : faux client Anthropic. Vérifie surtout que
   - un refus avant flux (budget épuisé) reste une vraie erreur HTTP JSON.
 """
 
+from datetime import timedelta
 import json
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest import mock
 
+from django.utils import timezone
 from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
@@ -302,7 +304,7 @@ class GenerationFluxTests(TestCase):
     def test_stream_refuse_aux_non_admins(self):
         eleve = User.objects.create_user(
             "+22790000002", password="Motdepasse-2026", prenom="E", nom="L",
-            role=User.Role.ELEVE, statut=User.Statut.ACTIF,
+            role=User.Role.ELEVE, statut=User.Statut.ACTIF, abonnement_actif_jusqu_au=timezone.localdate() + timedelta(days=30),
         )
         api = APIClient()
         api.force_authenticate(eleve)

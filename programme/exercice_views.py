@@ -36,13 +36,14 @@ from budget_ia.http import reponse_refus
 from traitement_ia.mixin import VueAsynchrone
 from traitement_ia.service import DemandeTache
 
-from .ia.exceptions import IAConfigurationInvalide, IAErreur, IAQuotaDepasse, IATimeout, RefusBudget
+from .ia.exceptions import AbonnementRequis, IAConfigurationInvalide, IAErreur, IAQuotaDepasse, IATimeout, RefusBudget
 from .lecture_exercice import (
     ContexteProgramme,
     LectureDejaEnCours,
     LectureRefusee,
     LectureTropLongue,
     PageExercice,
+    lecture_abonnement_requis,
     lecture_activee,
     lire_exercice,
 )
@@ -69,6 +70,8 @@ class DepotExerciceView(VueAsynchrone, APIView):
             raise Http404
         if not matiere_resolvable(programme.matiere.nom):
             return None  # `executer` renverra le 400 habituel
+        if donnees["analyser"] and lecture_abonnement_requis(request.user.id):
+            return reponse_refus(AbonnementRequis())
         if not (donnees["analyser"] and lecture_activee(request.user.id)):
             return None
         fichiers, empreintes = [], hashlib.sha256()
@@ -109,6 +112,8 @@ class DepotExerciceView(VueAsynchrone, APIView):
 
         fichiers = donnees["fichiers_valides"]
 
+        if donnees["analyser"] and lecture_abonnement_requis(request.user.id):
+            return reponse_refus(AbonnementRequis())
         analyse_disponible = lecture_activee(request.user.id)
         resultat = None
         if donnees["analyser"] and analyse_disponible:
@@ -142,6 +147,7 @@ class DepotExerciceView(VueAsynchrone, APIView):
             "enregistre": False,
             "traite": False,
             "analyse_disponible": analyse_disponible,
+            "abonnement_requis": lecture_abonnement_requis(request.user.id),
             "correction_disponible": analyse_disponible and correction_activee(request.user.id),
             "professeur_disponible": analyse_disponible and professeur_actif(request.user.id),
             "analysee": resultat is not None,

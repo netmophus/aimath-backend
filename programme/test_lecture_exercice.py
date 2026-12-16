@@ -7,12 +7,14 @@ faux client pour vérifier la requête construite). Les essais réels, payants,
 se font à part, à la main, en développement.
 """
 
+from datetime import timedelta
 import base64
 import os
 import tempfile
 from types import SimpleNamespace
 from unittest import mock
 
+from django.utils import timezone
 from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, override_settings
@@ -76,11 +78,11 @@ class LectureExerciceTests(TestCase):
         cls.maths_d = Programme.objects.create(matiere=maths, niveau=tle, serie=serie_d)
         cls.eleve = User.objects.create_user(
             "+22790000011", password="Motdepasse-2026", prenom="E", nom="L",
-            role=User.Role.ELEVE, statut=User.Statut.ACTIF, niveau=tle, serie=serie_c,
+            role=User.Role.ELEVE, statut=User.Statut.ACTIF, niveau=tle, serie=serie_c, abonnement_actif_jusqu_au=timezone.localdate() + timedelta(days=30),
         )
         cls.autre_eleve = User.objects.create_user(
             "+22790000012", password="Motdepasse-2026", prenom="A", nom="B",
-            role=User.Role.ELEVE, statut=User.Statut.ACTIF, niveau=tle, serie=serie_c,
+            role=User.Role.ELEVE, statut=User.Statut.ACTIF, niveau=tle, serie=serie_c, abonnement_actif_jusqu_au=timezone.localdate() + timedelta(days=30),
         )
 
     def setUp(self):

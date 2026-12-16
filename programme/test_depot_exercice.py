@@ -6,10 +6,12 @@ Chaque test d'erreur vérifie aussi que le message est en français ; les tests
 appels réseau/IA, en plus du contenu de la réponse.
 """
 
+from datetime import timedelta
 import os
 import tempfile
 from unittest import mock
 
+from django.utils import timezone
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
@@ -66,7 +68,7 @@ class DepotExerciceTests(TestCase):
             return User.objects.create_user(
                 tel, password="Motdepasse-2026", prenom="E", nom="L",
                 role=User.Role.ELEVE, statut=extra.pop("statut", User.Statut.ACTIF),
-                niveau=tle, serie=extra.pop("serie", cls.serie_c), **extra,
+                niveau=tle, serie=extra.pop("serie", cls.serie_c), **extra, abonnement_actif_jusqu_au=timezone.localdate() + timedelta(days=30),
             )
 
         cls.eleve_c = eleve("+22790000001")

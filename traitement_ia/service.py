@@ -28,7 +28,7 @@ from rest_framework.exceptions import APIException
 
 from budget_ia import acces
 from budget_ia import service as budget
-from programme.ia.exceptions import RefusBudget
+from programme.ia.exceptions import MESSAGE_ABONNEMENT_REQUIS, RefusBudget
 
 from .models import FichierTacheIA, TacheIA
 
@@ -140,6 +140,14 @@ def executer(tache: TacheIA) -> TacheIA:
         # appel fournisseur, aucune opération créée (donc aucun quota consommé). Les opérations déjà ouvertes par une tentative
         # précédente de cette tâche ne sont pas touchées : elles restent comptées (facturées ou à réconcilier).
         _clore(tache, S.TERMINEE, 503, {"detail": MESSAGE_IA_INDISPONIBLE, "code": "ia_non_autorisee"}, "ia_non_autorisee")
+        return tache
+    if not utilisateur.is_active:
+        _clore(tache, S.TERMINEE, 403, {"detail": "Accès refusé."}, "non_autorise")
+        return tache
+    if not acces.abonnement_valide(tache.utilisateur_id):
+        # Abonnement expiré (ou retiré) entre la mise en file et l'exécution : refus explicite AVANT toute exécution, donc
+        # aucun appel fournisseur et aucune opération créée (aucun quota consommé).
+        _clore(tache, S.TERMINEE, 403, {"detail": MESSAGE_ABONNEMENT_REQUIS, "code": "abonnement_requis"}, "abonnement_requis")
         return tache
     try:
         vue = import_string(tache.vue)()

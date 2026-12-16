@@ -4,6 +4,7 @@ Tests du Professeur particulier IA (étape 7). AUCUN appel réel : Anthropic
 sont simulés ; SymPy tourne pour de vrai (c'est lui qui juge les réponses).
 """
 
+from datetime import timedelta
 import copy
 import inspect
 import json
@@ -13,6 +14,7 @@ import time
 from types import SimpleNamespace
 from unittest import mock
 
+from django.utils import timezone
 from django.core.cache import cache
 from django.test import SimpleTestCase, TestCase, override_settings
 from rest_framework.test import APIClient
@@ -116,7 +118,7 @@ class ProfesseurTests(TestCase):
     @classmethod
     def _eleve(cls, tel):
         return User.objects.create_user(tel, password="Motdepasse-2026", prenom="E", nom="L", role=User.Role.ELEVE,
-                                        statut=User.Statut.ACTIF, niveau=cls.tle, serie=cls.serie_c)
+                                        statut=User.Statut.ACTIF, niveau=cls.tle, serie=cls.serie_c, abonnement_actif_jusqu_au=timezone.localdate() + timedelta(days=30))
 
     def setUp(self):
         cache.clear()

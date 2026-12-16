@@ -23,14 +23,14 @@ from rest_framework.views import APIView
 from comptes.permissions import IsEleveActif
 
 from .correction.service import (
-    CorrectionDejaEnCours, CorrectionRefusee, corriger_exercice, correction_activee,
+    CorrectionDejaEnCours, CorrectionRefusee, corriger_exercice, correction_abonnement_requis, correction_activee,
 )
 from .eleve_views import _programmes_de_la_classe
 from budget_ia.http import reponse_refus
 from traitement_ia.mixin import VueAsynchrone
 from traitement_ia.service import DemandeTache
 
-from .ia.exceptions import IAConfigurationInvalide, IAErreur, IAQuotaDepasse, IATimeout, RefusBudget
+from .ia.exceptions import AbonnementRequis, IAConfigurationInvalide, IAErreur, IAQuotaDepasse, IATimeout, RefusBudget
 from .lecture_exercice import ContexteProgramme, LectureTropLongue, normaliser_analyse
 from .programme_serializers import construire_libelle
 from .simulations import avec_simulations
@@ -65,6 +65,8 @@ class CorrectionExerciceView(VueAsynchrone, APIView):
             _programmes_de_la_classe(request.user).filter(pk=identifiant).exists()
         ):
             raise Http404
+        if correction_abonnement_requis(request.user.id):
+            return reponse_refus(AbonnementRequis())
         if not correction_activee(request.user.id):
             return Response(
                 {"detail": "La correction complète n'est pas encore disponible.", "code": "correction_desactivee"},
@@ -96,6 +98,8 @@ class CorrectionExerciceView(VueAsynchrone, APIView):
         if programme is None and identifiant is not None:
             raise Http404
 
+        if correction_abonnement_requis(request.user.id):
+            return reponse_refus(AbonnementRequis())
         if not correction_activee(request.user.id):
             return Response(
                 {"detail": "La correction complète n'est pas encore disponible.", "code": "correction_desactivee"},

@@ -12,6 +12,9 @@ Fermé par défaut : une liste mal saisie (numéro inexistant, faute de frappe) 
 est appliqué deux fois : aux portes d'entrée (vues : disponibilité et refus précoce) ET dans `budget_ia.service.ouvrir`,
 point de passage de TOUT appel payant (y compris l'exécution différée par le worker), si bien qu'un compte retiré de la
 liste après la mise en file n'atteint jamais le fournisseur.
+
+Abonnement : en TOUT état (pilote ou ouverture générale), un compte doit être un élève actif avec un abonnement valide
+(`abonnement_valide`). La liste blanche ne dispense jamais de l'abonnement ; elle s'y ajoute en mode pilote.
 """
 
 from __future__ import annotations
@@ -64,8 +67,26 @@ def compte_autorise(utilisateur_id: int | None) -> bool:
     return User.objects.filter(pk=utilisateur_id, telephone__in=liste, role=User.Role.ELEVE, is_active=True).exists()
 
 
-def fonction_ouverte(drapeau_actif: bool, dev_seulement: bool, utilisateur_id: int | None = None) -> bool:
-    """Décision commune aux trois fonctions (lecture, correction, fahimta ai)."""
+def abonnement_valide(utilisateur_id: int | None) -> bool:
+    """Vrai si ce compte est un élève actif ET dispose d'un abonnement valide (mécanisme existant :
+    `User.a_un_abonnement_actif`, date de fin incluse). Fermé par défaut : sans identité, aucun accès.
+    Contrôle commun aux portes d'entrée, à la mise en file, à `budget_ia.service.ouvrir` et au worker."""
+    if not utilisateur_id:
+        return False
+    from comptes.models import User
+
+    utilisateur = User.objects.filter(pk=utilisateur_id).first()
+    return bool(
+        utilisateur is not None
+        and utilisateur.is_active
+        and utilisateur.role == User.Role.ELEVE
+        and utilisateur.statut == User.Statut.ACTIF
+        and utilisateur.a_un_abonnement_actif
+    )
+
+
+def ouverte_hors_abonnement(drapeau_actif: bool, dev_seulement: bool, utilisateur_id: int | None) -> bool:
+    """Drapeaux, interrupteur et liste blanche (mode pilote), SANS l'abonnement : sert à CONSULTER (lecture seule, aucun coût)."""
     if not settings.IA_INTERRUPTEUR_GLOBAL or not drapeau_actif:
         return False
     if mode_pilote():
@@ -73,3 +94,16 @@ def fonction_ouverte(drapeau_actif: bool, dev_seulement: bool, utilisateur_id: i
     if dev_seulement and not settings.DEBUG:
         return False
     return True
+
+
+def abonnement_requis(drapeau_actif: bool, dev_seulement: bool, utilisateur_id: int | None = None) -> bool:
+    """Vrai quand la fonction serait ouverte à ce compte (interrupteur, drapeau, liste blanche en mode pilote) et que SEUL
+    l'abonnement manque (absent ou expiré). Sert à afficher le bon message à l'élève ; un compte hors liste blanche reçoit,
+    lui, le message « service indisponible » habituel (on ne lui révèle pas le pilote)."""
+    return ouverte_hors_abonnement(drapeau_actif, dev_seulement, utilisateur_id) and not abonnement_valide(utilisateur_id)
+
+
+def fonction_ouverte(drapeau_actif: bool, dev_seulement: bool, utilisateur_id: int | None = None) -> bool:
+    """Décision commune aux trois fonctions (lecture, correction, fahimta ai) : drapeaux et liste blanche (mode pilote)
+    ET abonnement valide, y compris à l'ouverture générale."""
+    return ouverte_hors_abonnement(drapeau_actif, dev_seulement, utilisateur_id) and abonnement_valide(utilisateur_id)

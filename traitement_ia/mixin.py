@@ -13,7 +13,7 @@ from rest_framework import status
 from rest_framework.response import Response
 
 from budget_ia.http import reponse_refus
-from programme.ia.exceptions import RefusBudget
+from programme.ia.exceptions import AbonnementRequis, RefusBudget
 
 from .service import DemandeTache, etat_public, mettre_en_file
 
@@ -27,6 +27,11 @@ class VueAsynchrone:
             return self.executer(request, *args, **kwargs)
         if not isinstance(decision, DemandeTache):
             return decision
+        from budget_ia import acces
+
+        if not acces.abonnement_valide(request.user.id):
+            # Garde générale : aucune tâche payante n'est créée sans abonnement valide, quelle que soit la vue.
+            return reponse_refus(AbonnementRequis())
         try:
             tache = mettre_en_file(utilisateur=request.user, vue=self, kwargs=kwargs, demande=decision)
         except RefusBudget as exc:   # trop de tâches actives : 429 propre, jamais une erreur 500

@@ -4,6 +4,7 @@ Tests de la correction complète (étape 6). AUCUN appel réel : Anthropic
 sont simulés ; SymPy, lui, tourne pour de vrai (c'est le contrôle indépendant).
 """
 
+from datetime import timedelta
 import copy
 import inspect
 import re
@@ -11,6 +12,7 @@ import logging
 from types import SimpleNamespace
 from unittest import mock
 
+from django.utils import timezone
 from django.core.cache import cache
 from django.test import SimpleTestCase, TestCase, override_settings
 from rest_framework.test import APIClient
@@ -368,7 +370,7 @@ class CorrectionExerciceTests(TestCase):
         cls.maths_d = Programme.objects.create(matiere=maths, niveau=tle, serie=serie_d)
         cls.eleve = User.objects.create_user(
             "+22790000021", password="Motdepasse-2026", prenom="E", nom="L",
-            role=User.Role.ELEVE, statut=User.Statut.ACTIF, niveau=tle, serie=serie_c,
+            role=User.Role.ELEVE, statut=User.Statut.ACTIF, niveau=tle, serie=serie_c, abonnement_actif_jusqu_au=timezone.localdate() + timedelta(days=30),
         )
 
     def setUp(self):
@@ -623,7 +625,7 @@ class CorrectionExerciceTests(TestCase):
         self.demander()
         autre = User.objects.create_user(
             "+22790000022", password="Motdepasse-2026", prenom="A", nom="B", role=User.Role.ELEVE,
-            statut=User.Statut.ACTIF, niveau=self.eleve.niveau, serie=self.eleve.serie,
+            statut=User.Statut.ACTIF, niveau=self.eleve.niveau, serie=self.eleve.serie, abonnement_actif_jusqu_au=timezone.localdate() + timedelta(days=30),
         )
         client = APIClient(); client.force_authenticate(autre)
         r = self.demander(client=client).json()

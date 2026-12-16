@@ -3,11 +3,13 @@ Tests du socle de simulations (étape 9.1). Aucun appel réel : Anthropic et Wol
 est entièrement déterministe.
 """
 
+from datetime import timedelta
 import copy
 import json
 import re
 from unittest import mock
 
+from django.utils import timezone
 from django.core.cache import cache
 from django.test import SimpleTestCase, TestCase, override_settings
 from rest_framework.test import APIClient
@@ -281,7 +283,7 @@ class CorrectionAvecSimulationsTests(TestCase):
         cls.maths = Programme.objects.create(matiere=Matiere.objects.create(nom="Mathématiques"), niveau=tle, serie=serie)
         cls.eleve = User.objects.create_user(
             "+22790000031", password="Motdepasse-2026", prenom="E", nom="L",
-            role=User.Role.ELEVE, statut=User.Statut.ACTIF, niveau=tle, serie=serie,
+            role=User.Role.ELEVE, statut=User.Statut.ACTIF, niveau=tle, serie=serie, abonnement_actif_jusqu_au=timezone.localdate() + timedelta(days=30),
         )
 
     def setUp(self):

@@ -1,8 +1,11 @@
 """Aides de test : tarifs fictifs, élève de test, faux client Anthropic. AUCUN appel réseau."""
 
+from datetime import timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest import mock
+
+from django.utils import timezone
 
 from comptes.models import User
 
@@ -12,6 +15,8 @@ TARIFS_TEST = {nom: dict(TARIF_TEST) for nom in MODELES_DE_TEST}
 
 
 def creer_eleve(telephone="+22790000099", **extra):
+    """Élève actif AVEC abonnement valide (règle FAHIMTA IA) ; passer `abonnement_actif_jusqu_au=None` pour le retirer."""
+    extra.setdefault("abonnement_actif_jusqu_au", timezone.localdate() + timedelta(days=30))
     return User.objects.create_user(
         telephone, password="Motdepasse-2026", prenom="E", nom="L",
         role=User.Role.ELEVE, statut=User.Statut.ACTIF, **extra,

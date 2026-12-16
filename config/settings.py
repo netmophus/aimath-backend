@@ -336,6 +336,8 @@ LAM_DEFAULT_SENDER = config('LAM_DEFAULT_SENDER', default='')
 # voir comptes/sms.py) — UNIQUEMENT pour les tests locaux, JAMAIS en
 # production. Distinct de NITA_MOCK (deux intégrations indépendantes).
 SMS_MOCK = config('SMS_MOCK', default=False, cast=bool)
+# Numéro unique autorisé pour la commande `envoyer_sms_test` (vide = aucun envoi de test possible).
+SMS_TEST_NUMERO_AUTORISE = config('SMS_TEST_NUMERO_AUTORISE', default='')
 
 # Sans ceci, les logger.info()/logger.error() de comptes/sms.py (et
 # comptes/nita.py) n'atteignent nulle part : Python n'a par défaut qu'un

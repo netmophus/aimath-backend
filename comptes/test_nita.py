@@ -317,6 +317,14 @@ class AuditTests(TestCase):
         with self.assertRaises(CommandError):
             self.lancer({"status": "error", "code": 500, "data": None}, "--corriger", RID, "--ancien-abonnement", "aucun", "--appliquer")
 
+    def test_attestation_humaine_accepte_inconnu_mais_jamais_paye(self):
+        inconnu = {"status": "alert", "code": 404, "data": RID}
+        with self.assertRaises(CommandError):
+            self.lancer(PAYE, "--corriger", RID, "--ancien-abonnement", "aucun", "--appliquer", "--absence-paiement-attestee")
+        self.lancer(inconnu, "--corriger", RID, "--ancien-abonnement", "aucun", "--appliquer", "--absence-paiement-attestee")
+        self.p.refresh_from_db()
+        self.assertEqual(self.p.statut, "invalide")
+
     def test_refuse_si_abonnement_modifie_depuis(self):
         self.user.abonnement_actif_jusqu_au += timedelta(days=30); self.user.save()
         with self.assertRaises(CommandError):

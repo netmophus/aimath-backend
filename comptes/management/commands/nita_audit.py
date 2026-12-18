@@ -23,7 +23,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from comptes.models import PaiementNita, User
-from comptes.nita import ETAT_EN_ATTENTE, NitaError, nita_check_status, normaliser_telephone_nita
+from comptes.nita import ETAT_EN_ATTENTE, ETAT_PAYE, NitaError, nita_check_status, normaliser_telephone_nita
 
 
 def _tel(t):
@@ -38,6 +38,10 @@ class Command(BaseCommand):
         parser.add_argument("--corriger", metavar="REQUEST_ID")
         parser.add_argument("--ancien-abonnement", metavar="aucun|AAAA-MM-JJ")
         parser.add_argument("--appliquer", action="store_true")
+        parser.add_argument(
+            "--absence-paiement-attestee", action="store_true",
+            help="Accepte une réponse NITA inconnue/introuvable (jamais « payé ») sur attestation humaine qu'aucun paiement n'a été fait.",
+        )
 
     def _verifier(self, p):
         return nita_check_status(
@@ -80,7 +84,9 @@ class Command(BaseCommand):
         except NitaError as exc:
             raise CommandError(f"ABANDON : NITA injoignable ({exc}). Rien n'a été modifié.")
         self.stdout.write(f"Vérification NITA : {r.etat} ({r.raison})")
-        if r.etat != ETAT_EN_ATTENTE:
+        if r.etat == ETAT_PAYE:
+            raise CommandError("ABANDON : NITA indique que le paiement est réglé. Aucune annulation.")
+        if r.etat != ETAT_EN_ATTENTE and not o["absence_paiement_attestee"]:
             raise CommandError("ABANDON : NITA ne dit pas explicitement « pas encore réglé ». Aucune correction automatique.")
         credit_attendu = timezone.localtime(p.date_confirmation).date() + timezone.timedelta(days=p.duree_jours)
         user = p.user

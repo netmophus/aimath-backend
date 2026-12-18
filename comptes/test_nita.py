@@ -37,7 +37,14 @@ def lire(d, montant=2000):
     return interpreter_statut_achat(d, request_id=RID, reference=REF, montant=montant)[0]
 
 
+@override_settings(NITA_CODES_PAYES="1")
 class InterpretationTests(SimpleTestCase):
+    @override_settings(NITA_CODES_PAYES="")
+    def test_code_1_non_confirme_n_est_pas_une_preuve(self):
+        # Tant que NITA_CODES_PAYES est vide, même data.code=1 ne crédite pas.
+        self.assertEqual(lire(PAYE), ETAT_INCONNU)
+        self.assertEqual(interpreter_statut_achat(PAYE, request_id=RID, reference=REF, montant=2000)[1], "état financier non reconnu (code=1)")
+
     def test_reponse_reelle_non_payee_n_est_pas_un_paiement(self):
         # CAS DE L'INCIDENT : HTTP 200 + status "Success" + achat non réglé.
         self.assertEqual(lire(NON_PAYE), ETAT_EN_ATTENTE)
@@ -83,7 +90,7 @@ def _http(json_data, ok=True, status=200):
     return rep
 
 
-@override_settings(NITA_MOCK=False, NITA_BASE_URL="https://x", NITA_API_KEY="k", NITA_USERNAME="u", NITA_PASSWORD="p")
+@override_settings(NITA_CODES_PAYES="1", NITA_MOCK=False, NITA_BASE_URL="https://x", NITA_API_KEY="k", NITA_USERNAME="u", NITA_PASSWORD="p")
 class ClientReseauTests(SimpleTestCase):
     def appel(self, rep):
         with mock.patch("comptes.nita.nita_auth", return_value="jwt"), mock.patch("comptes.nita.requests.post", return_value=rep):
@@ -112,7 +119,7 @@ class ClientReseauTests(SimpleTestCase):
                 nita_creer_achat(request_id=RID, montant=2000, motif="m", telephone_nita="0022790000000", url_callback="u")
 
 
-@override_settings(NITA_ENABLED=True, NITA_MOCK=False, NITA_VERIF_INTERVALLE_SECONDES=0, SMS_MOCK=True)
+@override_settings(NITA_CODES_PAYES="1", NITA_ENABLED=True, NITA_MOCK=False, NITA_VERIF_INTERVALLE_SECONDES=0, SMS_MOCK=True)
 class ParcoursTests(TestCase):
     def setUp(self):
         self.user = User.objects.create_user("+22790000001", "x", statut=User.Statut.ACTIF, nom="Test", prenom="Recette")
@@ -187,6 +194,16 @@ class ParcoursTests(TestCase):
         self.assertEqual(resultats.count(True), 1)
         self.assertEqual(self.abo(), timezone.localdate() + timedelta(days=30))
         self.assertEqual(self.sms.call_count, 1)
+
+    @override_settings(NITA_CODES_PAYES="")
+    def test_code_1_non_confirme_conserve_la_reponse_sans_crediter(self):
+        rid = self.initier().data["requestId"]
+        with self.check(self.donnees_pour(rid, "1", "réglé")):
+            r = self.verifier(rid)
+        self.assertFalse(r.data["confirme"])
+        self.assertIsNone(self.abo())
+        self.sms.assert_not_called()
+        self.assertEqual(PaiementNita.objects.get(request_id=rid).statut, "en_attente")
 
     def test_paiement_annule(self):
         rid = self.initier().data["requestId"]
@@ -276,7 +293,7 @@ class ParcoursTests(TestCase):
         self.assertIsNone(self.abo())
 
 
-@override_settings(NITA_ENABLED=True, NITA_MOCK=False, SMS_MOCK=True)
+@override_settings(NITA_CODES_PAYES="1", NITA_ENABLED=True, NITA_MOCK=False, SMS_MOCK=True)
 class AuditTests(TestCase):
     def setUp(self):
         self.user = User.objects.create_user("+22790000003", "x", statut=User.Statut.ACTIF)
@@ -324,6 +341,13 @@ class AuditTests(TestCase):
         self.lancer(inconnu, "--corriger", RID, "--ancien-abonnement", "aucun", "--appliquer", "--absence-paiement-attestee")
         self.p.refresh_from_db()
         self.assertEqual(self.p.statut, "invalide")
+
+    @override_settings(NITA_CODES_PAYES="")
+    def test_refuse_si_code_1_non_confirme(self):
+        with self.assertRaises(CommandError):
+            self.lancer(PAYE, "--corriger", RID, "--ancien-abonnement", "aucun", "--appliquer", "--absence-paiement-attestee")
+        self.p.refresh_from_db()
+        self.assertEqual(self.p.statut, "confirme")
 
     def test_refuse_si_abonnement_modifie_depuis(self):
         self.user.abonnement_actif_jusqu_au += timedelta(days=30); self.user.save()

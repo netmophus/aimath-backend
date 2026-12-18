@@ -332,6 +332,11 @@ NITA_ENABLED = config('NITA_ENABLED', default=False, cast=bool)
 NITA_REFERENCE_TTL_HEURES = config('NITA_REFERENCE_TTL_HEURES', default=24, cast=int)
 # Délai minimal entre deux interrogations de NITA pour un même paiement
 # (NITA refuse les requêtes identiques rapprochées : « en cours de traitement »).
+# Valeurs de data.code (checkAchatStatus) que l'on accepte comme PREUVE de
+# paiement, séparées par des virgules. VIDE par défaut : tant que NITA n'a pas
+# confirmé la signification d'un code « réglé », aucun code n'est reconnu payé
+# (la réponse est seulement conservée pour analyse, rien n'est crédité).
+NITA_CODES_PAYES = config('NITA_CODES_PAYES', default='')
 NITA_VERIF_INTERVALLE_SECONDES = config('NITA_VERIF_INTERVALLE_SECONDES', default=8, cast=int)
 
 # --- SMS LAM / LAMPUSH (voir comptes/sms.py) ------------------------------

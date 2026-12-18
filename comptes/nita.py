@@ -309,10 +309,9 @@ ETAT_EN_ATTENTE = "en_attente"
 ETAT_ECHOUE = "echoue"
 ETAT_INCONNU = "inconnu"
 
-# Valeurs de data.code. "0" = créé, non réglé (observé). "1" = réglé : valeur
-# NON encore observée en réel, à confirmer par la recette ; toute autre
-# valeur reste « inconnue » et ne crédite jamais.
-_CODE_PAYE = {"1"}
+# Valeurs de data.code. "0" = créé, non réglé (observé). Les codes « réglé »
+# viennent de settings.NITA_CODES_PAYES (vide tant que NITA n'a pas confirmé
+# leur signification) ; toute autre valeur reste « inconnue » et ne crédite jamais.
 _CODE_EN_ATTENTE = {"0"}
 _MOTS_ECHEC = ("annul", "expir", "échou", "echou", "rejet", "refus")
 _MOTS_NON_REGLE = ("pas encore", "non r", "n'a pas", "impay")
@@ -324,6 +323,10 @@ def _masquer(texte: str) -> str:
     return _RE_TEL.sub(lambda m: "****" + m.group(1), texte)
 
 
+def _codes_payes() -> set[str]:
+    return {c.strip().lower() for c in str(settings.NITA_CODES_PAYES or "").split(",") if c.strip()}
+
+
 def resume_diagnostic(donnees) -> str:
     """Résumé de la réponse NITA pour les journaux/le diagnostic : jamais de
     secret (la réponse n'en contient pas), téléphones masqués, tronqué."""
@@ -331,7 +334,7 @@ def resume_diagnostic(donnees) -> str:
         brut = json.dumps(donnees, ensure_ascii=False, default=str)
     except (TypeError, ValueError):
         brut = repr(donnees)
-    return _masquer(brut)[:700]
+    return _masquer(brut)[:1500]
 
 
 def interpreter_statut_achat(
@@ -371,7 +374,7 @@ def interpreter_statut_achat(
         return ETAT_ECHOUE, "achat annulé ou expiré côté NITA"
     if code in _CODE_EN_ATTENTE:
         return ETAT_EN_ATTENTE, "créé, pas encore réglé"
-    if code in _CODE_PAYE:
+    if code and code in _codes_payes():
         if any(mot in description for mot in _MOTS_NON_REGLE):
             return ETAT_INCONNU, "code « réglé » mais description contradictoire"
         for champ in ("montant", "montantTransaction", "amount"):

@@ -86,6 +86,8 @@ class Command(BaseCommand):
         self.stdout.write(f"Vérification NITA : {r.etat} ({r.raison})")
         if r.etat == ETAT_PAYE:
             raise CommandError("ABANDON : NITA indique que le paiement est réglé. Aucune annulation.")
+        if "état financier non reconnu" in r.raison:
+            raise CommandError(f"ABANDON : NITA renvoie un état financier non reconnu ({r.raison}) : jamais d'annulation automatique.")
         if r.etat != ETAT_EN_ATTENTE and not o["absence_paiement_attestee"]:
             raise CommandError("ABANDON : NITA ne dit pas explicitement « pas encore réglé ». Aucune correction automatique.")
         credit_attendu = timezone.localtime(p.date_confirmation).date() + timezone.timedelta(days=p.duree_jours)

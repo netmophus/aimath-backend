@@ -325,6 +325,14 @@ NITA_TIMEOUT_SECONDES = config('NITA_TIMEOUT_SECONDES', default=20, cast=int)
 # Mode simulé (aucun appel réseau réel vers NITA, voir comptes/nita.py) —
 # UNIQUEMENT pour les tests locaux. JAMAIS à activer en production.
 NITA_MOCK = config('NITA_MOCK', default=False, cast=bool)
+# Interrupteur général du paiement NITA : FAUX par défaut (sûr). Désactivé,
+# aucune référence n'est créée, rien n'est vérifié, aucun crédit n'est possible.
+NITA_ENABLED = config('NITA_ENABLED', default=False, cast=bool)
+# Durée de vie d'une référence en attente côté FAHIMTA (au-delà : « expirée »).
+NITA_REFERENCE_TTL_HEURES = config('NITA_REFERENCE_TTL_HEURES', default=24, cast=int)
+# Délai minimal entre deux interrogations de NITA pour un même paiement
+# (NITA refuse les requêtes identiques rapprochées : « en cours de traitement »).
+NITA_VERIF_INTERVALLE_SECONDES = config('NITA_VERIF_INTERVALLE_SECONDES', default=8, cast=int)
 
 # --- SMS LAM / LAMPUSH (voir comptes/sms.py) ------------------------------
 # Défauts VIDES uniquement (jamais une vraie valeur en dur).

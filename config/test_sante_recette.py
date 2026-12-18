@@ -50,7 +50,7 @@ class VerrouRecetteTests(TestCase):
         r = self.client.get("/api/eleve/aide/demandes/", HTTP_X_FAHIMTA_ACCES=CLE)
         self.assertEqual(r.status_code, 401)   # passe le verrou, puis refus d'authentification normal
 
-    @override_settings(RECETTE_CLE_ACCES=CLE)
+    @override_settings(RECETTE_CLE_ACCES=CLE, NITA_ENABLED=True)
     def test_callback_nita_atteint_sans_en_tete_mais_rien_d_autre_nita(self):
         r = self.client.post("/api/nita/callback/", {"requestId": "inconnu"}, content_type="application/json")
         self.assertEqual(r.status_code, 200)

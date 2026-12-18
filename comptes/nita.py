@@ -29,6 +29,7 @@ identifiant de compte, pas un mot de passe) mais n'est pas non plus loggé
 par prudence, par défense en profondeur.
 """
 
+import json
 import logging
 import re
 import uuid
@@ -232,7 +233,7 @@ def nita_creer_achat(
     url = f"{base_url}/api/nitaServices/achatEnLigne/saveAchatEnLigne"
     # Rien de secret dans le payload lui-même (la clé/le jeton sont dans les
     # en-têtes, jamais loggés ici) — sûr à logger tel quel pour diagnostic.
-    logger.info("NITA créer achat → POST %s payload=%r", url, payload)
+    logger.info("NITA créer achat → POST %s payload=%s", url, _masquer(repr(payload)))
 
     try:
         reponse = requests.post(
@@ -273,23 +274,145 @@ def nita_creer_achat(
         )
         raise NitaError("Création d'achat NITA : référence introuvable dans la réponse.")
 
+    # Cohérence de l'achat créé : montant et requestId renvoyés par NITA
+    # doivent être ceux demandés (sinon on n'affiche pas de référence).
+    echo = donnees.get("data") if isinstance(donnees.get("data"), dict) else {}
+    montant_nita = echo.get("montant", echo.get("montantTransaction"))
+    if montant_nita not in (None, ""):
+        try:
+            incoherent = int(float(montant_nita)) != int(montant)
+        except (TypeError, ValueError):
+            incoherent = True
+        if incoherent:
+            logger.error("NITA créer achat ← montant renvoyé incohérent (%r pour %s)", montant_nita, montant)
+            raise NitaError("Création d'achat NITA : montant incohérent dans la réponse.")
+    if echo.get("requestId") not in (None, "", request_id):
+        logger.error("NITA créer achat ← requestId renvoyé différent")
+        raise NitaError("Création d'achat NITA : requestId incohérent dans la réponse.")
+
     logger.info("NITA créer achat ← OK, référence=%s", reference)
     return reference
 
 
-_STATUTS_PAYES = {"1", "ok", "success", "succès", "paid"}
+# ---------------------------------------------------------------------
+#  SUCCÈS TECHNIQUE ≠ PAIEMENT. Constat réel (sondage du 18/12/2026) :
+#  checkAchatStatus répond HTTP 200 et {"status": "Success", "code": 200}
+#  MÊME pour un achat créé mais non réglé ; le statut financier est dans
+#  data.code ("0" + description « n'a pas encore été réglé »). L'ancien code
+#  lisait le "status" de l'enveloppe : « Success » = « payé », d'où un
+#  abonnement crédité sans aucun paiement. L'enveloppe (status/code de
+#  premier niveau) n'est donc JAMAIS une preuve de paiement ici.
+# ---------------------------------------------------------------------
+
+ETAT_PAYE = "paye"
+ETAT_EN_ATTENTE = "en_attente"
+ETAT_ECHOUE = "echoue"
+ETAT_INCONNU = "inconnu"
+
+# Valeurs de data.code. "0" = créé, non réglé (observé). "1" = réglé : valeur
+# NON encore observée en réel, à confirmer par la recette ; toute autre
+# valeur reste « inconnue » et ne crédite jamais.
+_CODE_PAYE = {"1"}
+_CODE_EN_ATTENTE = {"0"}
+_MOTS_ECHEC = ("annul", "expir", "échou", "echou", "rejet", "refus")
+_MOTS_NON_REGLE = ("pas encore", "non r", "n'a pas", "impay")
+
+_RE_TEL = re.compile(r"(?:00227|\+?227)?\d{6}(\d{2})(?!\d)")
 
 
-def nita_check_status(*, request_id: str, reference: str | None, telephone_nita: str) -> bool:
-    """POST .../achatEnLigne/checkAchatStatus → True si NITA confirme le
-    paiement. C'EST la vérification qui fait foi — voir nita_views.py, qui
-    l'appelle TOUJOURS avant de créditer quoi que ce soit, qu'il s'agisse
-    du webhook (qui ne fait jamais confiance au statut qu'il reçoit) ou du
-    filet de secours "Vérifier maintenant"."""
+def _masquer(texte: str) -> str:
+    return _RE_TEL.sub(lambda m: "****" + m.group(1), texte)
+
+
+def resume_diagnostic(donnees) -> str:
+    """Résumé de la réponse NITA pour les journaux/le diagnostic : jamais de
+    secret (la réponse n'en contient pas), téléphones masqués, tronqué."""
+    try:
+        brut = json.dumps(donnees, ensure_ascii=False, default=str)
+    except (TypeError, ValueError):
+        brut = repr(donnees)
+    return _masquer(brut)[:700]
+
+
+def interpreter_statut_achat(
+    donnees, *, request_id: str, reference: str | None, montant: int | None = None
+) -> tuple[str, str]:
+    """(état, raison) à partir de la réponse de checkAchatStatus. Pure et
+    sans réseau. N'accorde ETAT_PAYE que sur une preuve financière explicite
+    portant sur CET achat ; tout le reste (incomplet, ambigu, inconnu) ne
+    crédite pas."""
+    if not isinstance(donnees, dict):
+        return ETAT_INCONNU, "réponse non structurée"
+    try:
+        code_enveloppe = int(donnees.get("code", 0) or 0)
+    except (TypeError, ValueError):
+        code_enveloppe = 0
+    if code_enveloppe != 200:
+        return ETAT_INCONNU, f"appel non abouti (code enveloppe {code_enveloppe or 'absent'})"
+
+    data = donnees.get("data")
+    if not isinstance(data, dict):
+        return ETAT_INCONNU, "aucun bloc data décrivant l'achat"
+
+    # L'achat décrit doit être le nôtre.
+    rid = data.get("requestId")
+    if rid not in (None, "") and str(rid) != str(request_id):
+        return ETAT_INCONNU, "requestId différent"
+    for champ in ("codeAchat", "referenceAchat"):
+        valeur = data.get(champ)
+        if valeur not in (None, "") and reference and str(valeur) != str(reference):
+            return ETAT_INCONNU, "référence différente"
+
+    code = data.get("code")
+    code = "" if code is None else str(code).strip().lower()
+    description = str(data.get("description") or data.get("message") or "").lower()
+
+    if any(mot in description for mot in _MOTS_ECHEC):
+        return ETAT_ECHOUE, "achat annulé ou expiré côté NITA"
+    if code in _CODE_EN_ATTENTE:
+        return ETAT_EN_ATTENTE, "créé, pas encore réglé"
+    if code in _CODE_PAYE:
+        if any(mot in description for mot in _MOTS_NON_REGLE):
+            return ETAT_INCONNU, "code « réglé » mais description contradictoire"
+        for champ in ("montant", "montantTransaction", "amount"):
+            valeur = data.get(champ)
+            if valeur in (None, "") or montant is None:
+                continue
+            try:
+                if int(float(valeur)) != int(montant):
+                    return ETAT_INCONNU, "montant différent"
+            except (TypeError, ValueError):
+                return ETAT_INCONNU, "montant illisible"
+            break
+        return ETAT_PAYE, "réglé"
+    return ETAT_INCONNU, f"état financier non reconnu (code={code or 'absent'})"
+
+
+class ResultatStatut:
+    """Résultat d'une vérification : état + raison + résumé diagnostique."""
+
+    def __init__(self, etat: str, raison: str, resume: str = ""):
+        self.etat, self.raison, self.resume = etat, raison, resume
+
+    @property
+    def paye(self) -> bool:
+        return self.etat == ETAT_PAYE
+
+
+def nita_actif() -> bool:
+    """Interrupteur général (settings.NITA_ENABLED)."""
+    return bool(settings.NITA_ENABLED)
+
+
+def nita_check_status(
+    *, request_id: str, reference: str | None, telephone_nita: str, montant: int | None = None
+) -> ResultatStatut:
+    """POST .../achatEnLigne/checkAchatStatus → ResultatStatut. Seul
+    `.paye` autorise un crédit. Lève NitaError si NITA est injoignable ou
+    refuse l'appel (jamais un crédit dans ce cas)."""
     if settings.NITA_MOCK:
-        # Voir nita_views.NitaMockConfirmerView : seul moyen de faire
-        # basculer ce résultat à True en test, sans aucun appel réseau réel.
-        return bool(cache.get(f"nita_mock_paye_{request_id}", False))
+        paye = bool(cache.get(f"nita_mock_paye_{request_id}", False))
+        return ResultatStatut(ETAT_PAYE if paye else ETAT_EN_ATTENTE, "simulé")
 
     base_url, api_key, _, _ = _config_requise()
     jeton = nita_auth()
@@ -302,7 +425,7 @@ def nita_check_status(*, request_id: str, reference: str | None, telephone_nita:
         "adresseIp": "102.45.67.89",
     }
     url = f"{base_url}/api/nitaServices/achatEnLigne/checkAchatStatus"
-    logger.info("NITA check status → POST %s payload=%r", url, payload)
+    logger.info("NITA check status → POST %s payload=%s", url, _masquer(repr(payload)))
 
     try:
         reponse = requests.post(
@@ -327,15 +450,12 @@ def nita_check_status(*, request_id: str, reference: str | None, telephone_nita:
         raise NitaError(f"Vérification de statut NITA refusée (HTTP {reponse.status_code}).")
 
     donnees = _lire_json_ou_texte(reponse, "NITA check status")
-    brut = str(
-        donnees.get("status")
-        or donnees.get("code")
-        or (donnees.get("data") or {}).get("status")
-        or donnees.get("statusTransaction")
-        or donnees.get("etat")
-        or ""
-    ).strip().lower()
-
-    paye = brut in _STATUTS_PAYES
-    logger.info("NITA check status ← HTTP %s, statut brut=%r → payé=%s", reponse.status_code, brut, paye)
-    return paye
+    etat, raison = interpreter_statut_achat(
+        donnees, request_id=request_id, reference=reference, montant=montant
+    )
+    resume = resume_diagnostic(donnees)
+    logger.info(
+        "NITA check status ← HTTP %s → état=%s (%s) ; réponse=%s",
+        reponse.status_code, etat, raison, resume,
+    )
+    return ResultatStatut(etat, raison, resume)

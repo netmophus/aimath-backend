@@ -325,6 +325,10 @@ class PaiementNita(models.Model):
         EN_ATTENTE = "en_attente", "En attente"
         CONFIRME = "confirme", "Confirmé"
         ECHOUE = "echoue", "Échoué"
+        EXPIRE = "expire", "Expiré"
+        # Crédit annulé a posteriori : le paiement n'avait en réalité jamais
+        # été encaissé (voir la commande nita_audit). La ligne est conservée.
+        INVALIDE = "invalide", "Invalidé (crédit injustifié)"
 
     user = models.ForeignKey(
         "comptes.User", on_delete=models.CASCADE, related_name="paiements_nita",
@@ -347,6 +351,10 @@ class PaiementNita(models.Model):
     )
     date_creation = models.DateTimeField("créé le", auto_now_add=True)
     date_confirmation = models.DateTimeField("confirmé le", null=True, blank=True)
+    derniere_verification = models.DateTimeField("dernière vérification NITA", null=True, blank=True)
+    # Résumé NON secret de la dernière réponse de checkAchatStatus (téléphones
+    # masqués), pour comprendre a posteriori pourquoi un paiement l'est ou non.
+    diagnostic = models.TextField("diagnostic NITA", blank=True, default="")
 
     class Meta:
         verbose_name = "paiement NITA"

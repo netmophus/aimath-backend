@@ -4,7 +4,8 @@ abonnement_actif_jusqu_au. Voir comptes/nita.py pour le client HTTP/mock et
 le catalogue de plans, comptes/models.py pour PaiementNita.
 
 GET  n/a
-POST /api/eleve/nita/initier/   (élève connecté)  → crée l'achat NITA, renvoie {reference, requestId}
+GET  /api/eleve/nita/etat/      (élève connecté)  → {actif, paiement en attente éventuel}
+POST /api/eleve/nita/initier/   (élève connecté)  → crée l'achat NITA (ou reprend celui en attente), renvoie {reference, requestId, ...}
 POST /api/nita/callback/        (PUBLIC, pas de JWT — appelé par NITA)     → déclencheur, RE-VÉRIFIE toujours
 POST /api/eleve/nita/verifier/  (élève connecté)  → filet de secours, même logique de crédit que le callback
 POST /api/nita/mock/confirmer/  (admin, actif SEULEMENT si NITA_MOCK)      → simule une confirmation NITA
@@ -34,9 +35,12 @@ from rest_framework.views import APIView
 from .cartes import formater_date_fr
 from .models import PaiementNita, User
 from .nita import (
+    ETAT_ECHOUE,
+    ETAT_PAYE,
     PLANS_NITA,
     NitaError,
     generer_request_id,
+    nita_actif,
     nita_check_status,
     nita_creer_achat,
     normaliser_telephone_nita,
@@ -51,25 +55,58 @@ from .sms import envoyer_sms
 
 logger = logging.getLogger(__name__)
 
+MESSAGE_DESACTIVE = "Le paiement NITA est temporairement indisponible. Réessaie plus tard."
+# Une ligne créée mais sans référence depuis plus longtemps que ça est une
+# génération qui a échoué en route (process arrêté) : on la clôture.
+DELAI_GENERATION_ORPHELINE = timedelta(minutes=2)
 
-def crediter_paiement_nita(paiement_id: int) -> bool:
-    """Crédite l'abonnement pour ce PaiementNita SI ET SEULEMENT SI il
-    n'est pas déjà "confirme" — appelée uniquement après que l'appelant a
-    lui-même vérifié activement le statut auprès de NITA (jamais sur la
-    seule foi d'un body de callback). select_for_update() sur la ligne
-    PaiementNita : deux appels concurrents (ex. le webhook et "vérifier
-    maintenant" arrivant en même temps) se sérialisent sur CE verrou — le
-    second constate, une fois le premier terminé, que le statut est déjà
-    "confirme" et ne crédite pas une seconde fois. Retourne True si CET
-    appel a effectivement crédité, False si c'était déjà fait avant.
 
-    Le SMS de confirmation (voir comptes.sms) est envoyé ICI, au même
-    endroit que la prolongation elle-même — même raison que pour
-    ActiverCarteView (comptes/views.py) : un seul point de crédit par
-    chemin d'activation, aucun risque d'oublier ce cas."""
+def _reponse_desactive():
+    return Response({"detail": MESSAGE_DESACTIVE, "code": "nita_desactive"}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+
+
+def _expire_le(paiement):
+    return paiement.date_creation + timedelta(hours=settings.NITA_REFERENCE_TTL_HEURES)
+
+
+def _serialiser(paiement) -> dict:
+    return {
+        "reference": paiement.reference_nita,
+        "requestId": paiement.request_id,
+        "montant": paiement.montant,
+        "duree_jours": paiement.duree_jours,
+        "etat": paiement.statut,
+        "expire_le": _expire_le(paiement).isoformat(),
+    }
+
+
+def _expirer_si_besoin(paiement) -> bool:
+    """Passe un paiement EN_ATTENTE périmé à EXPIRE. Retourne True si expiré."""
+    if paiement.statut == PaiementNita.Statut.EN_ATTENTE and timezone.now() >= _expire_le(paiement):
+        PaiementNita.objects.filter(pk=paiement.pk, statut=PaiementNita.Statut.EN_ATTENTE).update(
+            statut=PaiementNita.Statut.EXPIRE
+        )
+        paiement.statut = PaiementNita.Statut.EXPIRE
+        return True
+    return paiement.statut == PaiementNita.Statut.EXPIRE
+
+
+def crediter_paiement_nita(paiement_id: int, diagnostic: str = "") -> bool:
+    """Crédite l'abonnement pour ce PaiementNita SI ET SEULEMENT SI il est
+    encore "en_attente" — appelée uniquement après que l'appelant a lui-même
+    obtenu de NITA une PREUVE FINANCIÈRE (ResultatStatut.paye), jamais sur la
+    foi d'un statut reçu.
+
+    Verrouille la ligne (select_for_update) : deux appels concurrents (webhook,
+    "vérifier", polling) se sérialisent ici ; le second voit "confirme" et ne
+    crédite pas. Un paiement échoué/expiré/invalidé ne peut jamais être
+    crédité. Retourne True si CET appel a crédité.
+
+    Le SMS de confirmation est envoyé ICI (un seul point de crédit), après la
+    transaction, et seulement quand le crédit a réellement eu lieu."""
     with transaction.atomic():
         paiement = PaiementNita.objects.select_for_update().get(pk=paiement_id)
-        if paiement.statut == PaiementNita.Statut.CONFIRME:
+        if paiement.statut != PaiementNita.Statut.EN_ATTENTE:
             return False
 
         user = User.objects.select_for_update().get(pk=paiement.user_id)
@@ -81,51 +118,139 @@ def crediter_paiement_nita(paiement_id: int) -> bool:
 
         paiement.statut = PaiementNita.Statut.CONFIRME
         paiement.date_confirmation = timezone.now()
-        paiement.save(update_fields=["statut", "date_confirmation"])
+        if diagnostic:
+            paiement.diagnostic = diagnostic
+        paiement.save(update_fields=["statut", "date_confirmation", "diagnostic"])
 
         telephone = user.telephone
 
-    # Hors du bloc atomique — jamais de SMS pendant que des lignes sont
-    # verrouillées, et envoyer_sms() ne lève jamais de toute façon.
     envoyer_sms(
         telephone,
         f"Fahimta : ton abonnement est actif jusqu'au {formater_date_fr(nouvelle_date)}. Bon travail !",
     )
-
     return True
 
 
+def verifier_paiement(paiement_id: int, *, forcer: bool = False) -> dict:
+    """Vérifie auprès de NITA puis crédite si (et seulement si) le paiement
+    est prouvé. Point UNIQUE partagé par le webhook et « Vérifier mon
+    paiement ». Lève NitaError si NITA est injoignable. Retourne
+    {"etat": statut FAHIMTA, "credite": bool}."""
+    EA = PaiementNita.Statut.EN_ATTENTE
+    with transaction.atomic():
+        p = PaiementNita.objects.select_for_update().get(pk=paiement_id)
+        if p.statut != EA:
+            return {"etat": p.statut, "credite": False}
+        if _expirer_si_besoin(p):
+            return {"etat": p.statut, "credite": False}
+        if not p.reference_nita:
+            return {"etat": p.statut, "credite": False}
+        maintenant = timezone.now()
+        recent = p.derniere_verification and (maintenant - p.derniere_verification).total_seconds() < settings.NITA_VERIF_INTERVALLE_SECONDES
+        if recent and not forcer:
+            return {"etat": p.statut, "credite": False}
+        p.derniere_verification = maintenant
+        p.save(update_fields=["derniere_verification"])
+        request_id, reference, montant, telephone = p.request_id, p.reference_nita, p.montant, p.telephone
+
+    # Appel réseau HORS verrou.
+    resultat = nita_check_status(
+        request_id=request_id,
+        reference=reference,
+        telephone_nita=normaliser_telephone_nita(telephone),
+        montant=montant,
+    )
+
+    if resultat.etat == ETAT_PAYE:
+        credite = crediter_paiement_nita(paiement_id, diagnostic=resultat.resume)
+        return {"etat": PaiementNita.objects.get(pk=paiement_id).statut, "credite": credite}
+
+    if resultat.etat == ETAT_ECHOUE:
+        PaiementNita.objects.filter(pk=paiement_id, statut=EA).update(
+            statut=PaiementNita.Statut.ECHOUE, diagnostic=resultat.resume
+        )
+    else:
+        PaiementNita.objects.filter(pk=paiement_id, statut=EA).update(diagnostic=resultat.resume)
+        if resultat.etat != "en_attente":
+            logger.warning("NITA : état non concluant pour request_id=%s : %s", request_id, resultat.raison)
+    return {"etat": PaiementNita.objects.get(pk=paiement_id).statut, "credite": False}
+
+
+MESSAGES_ETAT = {
+    "en_attente": "Paiement pas encore confirmé. Une fois payé dans MYNITA, appuie sur « Vérifier mon paiement ».",
+    "confirme": "✅ Paiement confirmé, abonnement crédité.",
+    "echoue": "Le paiement a échoué ou a été annulé. Tu peux générer une nouvelle référence.",
+    "expire": "Cette référence a expiré. Génère une nouvelle référence.",
+    "invalide": "Ce paiement a été invalidé. Contacte le support si tu as réellement payé.",
+}
+
+
+class EtatNitaView(APIView):
+    """GET /api/eleve/nita/etat/ — le paiement en attente de l'élève (s'il y
+    en a un) pour le retrouver après un rechargement de la page, sans
+    générer de nouvelle référence."""
+
+    permission_classes = [IsEleveActif]
+
+    def get(self, request):
+        if not nita_actif():
+            return Response({"actif": False, "paiement": None})
+        paiement = (
+            PaiementNita.objects.filter(user=request.user)
+            .exclude(reference_nita__isnull=True).exclude(reference_nita="")
+            .order_by("-date_creation").first()
+        )
+        if paiement is not None:
+            _expirer_si_besoin(paiement)
+            if paiement.statut == PaiementNita.Statut.CONFIRME:
+                paiement = None  # déjà crédité : rien à reprendre
+        return Response({"actif": True, "paiement": _serialiser(paiement) if paiement else None})
+
+
 class InitierPaiementNitaView(APIView):
-    """POST /api/eleve/nita/initier/ — { "plan": "mensuel" }."""
+    """POST /api/eleve/nita/initier/ — { "plan": "mensuel" }. Reprend la
+    référence en attente non expirée au lieu d'en créer une nouvelle."""
 
     permission_classes = [IsEleveActif]
 
     def post(self, request):
+        if not nita_actif():
+            return _reponse_desactive()
         serializer = InitierPaiementNitaSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        plan_id = serializer.validated_data["plan"]
-        plan = PLANS_NITA[plan_id]
+        plan = PLANS_NITA[serializer.validated_data["plan"]]
         user = request.user
+        EA = PaiementNita.Statut.EN_ATTENTE
 
-        request_id = generer_request_id()
+        with transaction.atomic():
+            # Verrou sur l'élève : deux clics/onglets simultanés se sérialisent.
+            User.objects.select_for_update().get(pk=user.pk)
+            for ancien in PaiementNita.objects.filter(user=user, statut=EA):
+                if _expirer_si_besoin(ancien):
+                    continue
+                if ancien.reference_nita:
+                    return Response({**_serialiser(ancien), "repris": True}, status=status.HTTP_200_OK)
+                if timezone.now() - ancien.date_creation < DELAI_GENERATION_ORPHELINE:
+                    return Response(
+                        {"detail": "Génération de la référence en cours, patiente quelques secondes."},
+                        status=status.HTTP_409_CONFLICT,
+                    )
+                PaiementNita.objects.filter(pk=ancien.pk, statut=EA).update(statut=PaiementNita.Statut.ECHOUE)
+
+            request_id = generer_request_id()
+            # La ligne existe dès ici (reference_nita vide) : un échec juste
+            # après reste traçable ("echoue"), jamais une tentative perdue.
+            paiement = PaiementNita.objects.create(
+                user=user,
+                telephone=user.telephone,
+                montant=plan["montant"],
+                duree_jours=plan["duree_jours"],
+                request_id=request_id,
+                statut=EA,
+            )
+
         telephone_nita = normaliser_telephone_nita(user.telephone)
-        # URL publique du webhook, construite depuis LA requête entrante :
-        # correcte quel que soit le domaine de déploiement (dev/ngrok/prod),
-        # jamais un domaine codé en dur dans le code source.
         url_callback = request.build_absolute_uri("/api/nita/callback/")
-
-        # La ligne existe dès ici (reference_nita encore vide) : un échec de
-        # l'appel NITA juste après reste traçable ("echoue"), jamais une
-        # tentative silencieusement perdue.
-        paiement = PaiementNita.objects.create(
-            user=user,
-            telephone=user.telephone,
-            montant=plan["montant"],
-            duree_jours=plan["duree_jours"],
-            request_id=request_id,
-            statut=PaiementNita.Statut.EN_ATTENTE,
-        )
-
         try:
             reference = nita_creer_achat(
                 request_id=request_id,
@@ -134,36 +259,13 @@ class InitierPaiementNitaView(APIView):
                 telephone_nita=telephone_nita,
                 url_callback=url_callback,
             )
-        except NitaError:
-            # Le détail diagnostique complet (URL appelée, statut HTTP,
-            # corps de réponse NITA) est DÉJÀ loggé au point d'origine dans
-            # comptes/nita.py — logger.exception() ici ajoute la trace de
-            # la remontée jusqu'à cette vue, utile pour situer l'appel dans
-            # le flux (initier vs. callback vs. vérifier) au même endroit
-            # des logs Heroku.
-            logger.exception(
-                "Échec de l'initiation du paiement NITA (user_id=%s, request_id=%s)",
-                user.id, request_id,
-            )
-            paiement.statut = PaiementNita.Statut.ECHOUE
-            paiement.save(update_fields=["statut"])
-            return Response(
-                {"detail": "Paiement NITA indisponible. Réessaie dans quelques instants."},
-                status=status.HTTP_502_BAD_GATEWAY,
-            )
         except Exception:
-            # Filet de sécurité : TOUTE exception inattendue (pas seulement
-            # NitaError — ex. un bug non prévu dans nita_creer_achat) est
-            # loggée avec sa trace complète PUIS convertie en réponse propre,
-            # au lieu de remonter telle quelle et devenir un 502 opaque côté
-            # client sans aucune trace exploitable côté serveur (c'est
-            # exactement le symptôme observé en prod qui a motivé cet ajout).
+            # NitaError ou bug imprévu : détail déjà loggé à l'origine ; ici
+            # la trace situe l'appel. Jamais de référence affichée.
             logger.exception(
-                "Erreur INATTENDUE lors de l'initiation du paiement NITA (user_id=%s, request_id=%s)",
-                user.id, request_id,
+                "Échec de l'initiation du paiement NITA (user_id=%s, request_id=%s)", user.id, request_id
             )
-            paiement.statut = PaiementNita.Statut.ECHOUE
-            paiement.save(update_fields=["statut"])
+            PaiementNita.objects.filter(pk=paiement.pk).update(statut=PaiementNita.Statut.ECHOUE)
             return Response(
                 {"detail": "Paiement NITA indisponible. Réessaie dans quelques instants."},
                 status=status.HTTP_502_BAD_GATEWAY,
@@ -171,87 +273,53 @@ class InitierPaiementNitaView(APIView):
 
         paiement.reference_nita = reference
         paiement.save(update_fields=["reference_nita"])
-
-        return Response(
-            {"reference": reference, "requestId": request_id},
-            status=status.HTTP_201_CREATED,
-        )
+        return Response({**_serialiser(paiement), "repris": False}, status=status.HTTP_201_CREATED)
 
 
 class NitaCallbackView(APIView):
     """
-    POST /api/nita/callback/ — PUBLIC (appelé par les serveurs NITA, jamais
-    par le navigateur de l'élève) : pas d'authentification JWT possible,
-    donc AllowAny — mais ce n'est PAS un blanc-seing : le body envoyé par
-    l'appelant n'est JAMAIS cru sur parole. Seul `requestId` en est extrait
-    pour retrouver LE PaiementNita concerné ; tout le reste (le paiement
-    est-il réellement confirmé ?) est re-vérifié activement auprès de NITA
-    (nita_check_status) avant tout crédit — voir crediter_paiement_nita.
-
-    Répond toujours 200 à NITA (même sur un cas métier non abouti :
-    requestId inconnu, pas encore payé, NITA injoignable pour la
-    vérification) pour éviter des retentatives en boucle côté NITA sur un
-    cas qui ne se résoudra pas différemment ; seule une erreur serveur
-    réellement inattendue renvoie autre chose.
+    POST /api/nita/callback/ — PUBLIC (appelé par les serveurs NITA, sans
+    JWT). Le body n'est JAMAIS cru : seul `requestId` sert à retrouver le
+    paiement ; l'état réel est re-vérifié auprès de NITA (verifier_paiement)
+    avant tout crédit. Répond toujours 200 (pas de retentatives en boucle).
+    Désactivé (NITA_ENABLED faux) : ne vérifie ni ne crédite rien.
     """
 
     permission_classes = [AllowAny]
 
     def post(self, request):
+        if not nita_actif():
+            return Response({"detail": "Désactivé."}, status=status.HTTP_200_OK)
         request_id = request.data.get("requestId") or request.query_params.get("requestId")
         if not request_id:
             return Response({"detail": "requestId manquant."}, status=status.HTTP_200_OK)
-
         paiement = PaiementNita.objects.filter(request_id=request_id).first()
         if paiement is None:
             return Response({"detail": "requestId inconnu."}, status=status.HTTP_200_OK)
-
         if paiement.statut == PaiementNita.Statut.CONFIRME:
             return Response({"detail": "Déjà confirmé."}, status=status.HTTP_200_OK)
-
         try:
-            telephone_nita = normaliser_telephone_nita(paiement.telephone)
-            paye = nita_check_status(
-                request_id=paiement.request_id,
-                reference=paiement.reference_nita,
-                telephone_nita=telephone_nita,
-            )
+            resultat = verifier_paiement(paiement.pk, forcer=True)
         except NitaError as exc:
-            # Détail complet déjà loggé dans comptes/nita.py au point
-            # d'origine — un simple warning ici suffit à situer QUEL
-            # paiement est concerné dans les logs.
             logger.warning("Callback NITA : vérification impossible pour request_id=%s : %s", request_id, exc)
-            # Le webhook a un requestId valide mais la ré-vérification
-            # échoue (NITA injoignable côté vérif) : on ne crédite PAS, le
-            # paiement reste en_attente — "vérifier maintenant" ou un
-            # prochain appel du webhook (NITA réessaie ses callbacks)
-            # pourra réussir plus tard.
-            return Response({"detail": f"Vérification NITA impossible : {exc}"}, status=status.HTTP_200_OK)
-
-        if not paye:
-            return Response({"detail": "Paiement non confirmé pour l'instant."}, status=status.HTTP_200_OK)
-
-        crediter_paiement_nita(paiement.pk)
-        return Response({"detail": "OK"}, status=status.HTTP_200_OK)
+            return Response({"detail": "Vérification NITA impossible pour l'instant."}, status=status.HTTP_200_OK)
+        if resultat["etat"] == PaiementNita.Statut.CONFIRME:
+            return Response({"detail": "OK"}, status=status.HTTP_200_OK)
+        return Response({"detail": "Paiement non confirmé pour l'instant."}, status=status.HTTP_200_OK)
 
 
 class VerifierPaiementNitaView(APIView):
     """
-    POST /api/eleve/nita/verifier/ — { "requestId": "FAH-..." } : filet de
-    secours ACTIF (branché dès le départ, pas laissé "dormant" comme dans
-    l'intégration source) — l'élève clique "J'ai payé, vérifier maintenant"
-    si le webhook n'est pas encore arrivé. MÊME logique de crédit que le
-    webhook (crediter_paiement_nita) : aucune divergence possible entre les
-    deux chemins.
-
-    Filtré sur `user=request.user` : un élève ne peut vérifier/déclencher
-    que SES PROPRES tentatives de paiement, jamais un requestId qui ne lui
-    appartient pas.
+    POST /api/eleve/nita/verifier/ — { "requestId": "FAH-..." } : « Vérifier
+    mon paiement » (et polling). Même logique de crédit que le webhook
+    (verifier_paiement). Limité aux paiements de l'élève connecté.
     """
 
     permission_classes = [IsEleveActif]
 
     def post(self, request):
+        if not nita_actif():
+            return _reponse_desactive()
         serializer = VerifierPaiementNitaSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         request_id = serializer.validated_data["requestId"]
@@ -260,43 +328,27 @@ class VerifierPaiementNitaView(APIView):
         if paiement is None:
             return Response({"detail": "Paiement introuvable."}, status=status.HTTP_404_NOT_FOUND)
 
-        if paiement.statut == PaiementNita.Statut.CONFIRME:
-            user = User.objects.get(pk=paiement.user_id)
-            return Response(
-                {
-                    "confirme": True,
-                    "message": "Paiement déjà confirmé.",
-                    "abonnement_actif_jusqu_au": user.abonnement_actif_jusqu_au,
-                }
-            )
-
         try:
-            telephone_nita = normaliser_telephone_nita(paiement.telephone)
-            paye = nita_check_status(
-                request_id=paiement.request_id,
-                reference=paiement.reference_nita,
-                telephone_nita=telephone_nita,
-            )
+            resultat = verifier_paiement(paiement.pk)
         except NitaError as exc:
             logger.warning(
                 "Vérification manuelle NITA impossible (user_id=%s, request_id=%s) : %s",
                 request.user.id, request_id, exc,
             )
             return Response(
-                {"detail": f"NITA injoignable pour l'instant. Réessaie dans quelques secondes. ({exc})"},
+                {"detail": "NITA est injoignable pour l'instant. Réessaie dans quelques secondes."},
                 status=status.HTTP_502_BAD_GATEWAY,
             )
 
-        if not paye:
-            return Response({"confirme": False, "message": "Paiement pas encore confirmé."})
-
-        crediter_paiement_nita(paiement.pk)
+        etat = resultat["etat"]
         user = User.objects.get(pk=paiement.user_id)
+        confirme = etat == PaiementNita.Statut.CONFIRME
         return Response(
             {
-                "confirme": True,
-                "message": "✅ Paiement confirmé, abonnement crédité.",
-                "abonnement_actif_jusqu_au": user.abonnement_actif_jusqu_au,
+                "confirme": confirme,
+                "etat": etat,
+                "message": MESSAGES_ETAT.get(etat, MESSAGES_ETAT["en_attente"]),
+                "abonnement_actif_jusqu_au": user.abonnement_actif_jusqu_au if confirme else None,
             }
         )
 
@@ -304,12 +356,9 @@ class VerifierPaiementNitaView(APIView):
 class NitaMockConfirmerView(APIView):
     """
     POST /api/nita/mock/confirmer/ — { "requestId": "FAH-..." } : bascule
-    la réponse SIMULÉE de nita_check_status() à "payé" pour ce requestId
-    (voir comptes.nita.nita_check_status). N'existe RÉELLEMENT que si
-    settings.NITA_MOCK est vrai (jamais en production) ; réservé admin en
-    plus, en défense en profondeur — sert uniquement à tester tout le
-    circuit (initier → callback/vérifier → crédit → idempotence) sans
-    jamais appeler la vraie API NITA ni engager de vrai argent.
+    la réponse SIMULÉE de nita_check_status() à "payé" (tests uniquement).
+    N'existe RÉELLEMENT que si settings.NITA_MOCK est vrai (jamais en
+    production) ; réservé admin en plus.
     """
 
     permission_classes = [IsAdminRole]
@@ -325,8 +374,5 @@ class NitaMockConfirmerView(APIView):
         if not PaiementNita.objects.filter(request_id=request_id).exists():
             return Response({"detail": "requestId inconnu."}, status=status.HTTP_404_NOT_FOUND)
 
-        # Pas de TTL explicite : la valeur est nettoyée avec le reste du
-        # cache local (LocMemCache) au redémarrage du process ; un test qui
-        # simule un paiement n'a pas besoin d'expiration entre-temps.
         cache.set(f"nita_mock_paye_{request_id}", True)
         return Response({"detail": f"Paiement simulé confirmé pour {request_id}."})

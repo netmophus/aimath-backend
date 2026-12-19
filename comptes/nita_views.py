@@ -41,6 +41,7 @@ from .nita import (
     NitaError,
     generer_request_id,
     nita_actif,
+    nita_annuler_achat,
     nita_check_status,
     nita_creer_achat,
     normaliser_telephone_nita,
@@ -181,6 +182,7 @@ MESSAGES_ETAT = {
     "confirme": "✅ Paiement confirmé, abonnement crédité.",
     "echoue": "Le paiement a échoué ou a été annulé. Tu peux générer une nouvelle référence.",
     "expire": "Cette référence a expiré. Génère une nouvelle référence.",
+    "annule": "Paiement annulé. Tu peux générer une nouvelle référence.",
     "invalide": "Ce paiement a été invalidé. Contacte le support si tu as réellement payé.",
 }
 
@@ -202,8 +204,8 @@ class EtatNitaView(APIView):
         )
         if paiement is not None:
             _expirer_si_besoin(paiement)
-            if paiement.statut == PaiementNita.Statut.CONFIRME:
-                paiement = None  # déjà crédité : rien à reprendre
+            if paiement.statut in (PaiementNita.Statut.CONFIRME, PaiementNita.Statut.ANNULE):
+                paiement = None  # crédité ou annulé volontairement : rien à reprendre
         return Response({"actif": True, "paiement": _serialiser(paiement) if paiement else None})
 
 
@@ -351,6 +353,92 @@ class VerifierPaiementNitaView(APIView):
                 "abonnement_actif_jusqu_au": user.abonnement_actif_jusqu_au if confirme else None,
             }
         )
+
+
+class AnnulerPaiementNitaView(APIView):
+    """
+    POST /api/eleve/nita/annuler/ — { "requestId": "FAH-..." } : « Annuler le
+    paiement ». Ordre strict :
+      1. on interroge NITA : déjà payé → on CRÉDITE (jamais d'annulation) ;
+      2. seul l'état « créé, pas encore réglé » (data.code 0) autorise la
+         demande d'annulation ; un état non reconnu bloque tout ;
+      3. NITA doit CONFIRMER l'annulation (sinon rien ne change chez nous) ;
+      4. la ligne passe à « annule » (historique conservé) : une nouvelle
+         référence peut alors être générée.
+    """
+
+    permission_classes = [IsEleveActif]
+
+    def post(self, request):
+        if not nita_actif():
+            return _reponse_desactive()
+        serializer = VerifierPaiementNitaSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        EA = PaiementNita.Statut.EN_ATTENTE
+        paiement = PaiementNita.objects.filter(
+            request_id=serializer.validated_data["requestId"], user=request.user
+        ).first()
+        if paiement is None:
+            return Response({"detail": "Paiement introuvable."}, status=status.HTTP_404_NOT_FOUND)
+        if paiement.statut != EA:
+            return Response(
+                {"etat": paiement.statut, "annule": paiement.statut == PaiementNita.Statut.ANNULE,
+                 "message": MESSAGES_ETAT.get(paiement.statut, "")},
+                status=status.HTTP_200_OK if paiement.statut == PaiementNita.Statut.ANNULE else status.HTTP_409_CONFLICT,
+            )
+        if not paiement.reference_nita:
+            return Response({"detail": "Aucune référence à annuler."}, status=status.HTTP_409_CONFLICT)
+
+        telephone_nita = normaliser_telephone_nita(paiement.telephone)
+        try:
+            avant = nita_check_status(
+                request_id=paiement.request_id, reference=paiement.reference_nita,
+                telephone_nita=telephone_nita, montant=paiement.montant,
+            )
+            if avant.etat == ETAT_PAYE:
+                credite = crediter_paiement_nita(paiement.pk, diagnostic=avant.resume)
+                etat = PaiementNita.objects.get(pk=paiement.pk).statut
+                user = User.objects.get(pk=paiement.user_id)
+                return Response(
+                    {"etat": etat, "annule": False, "confirme": etat == PaiementNita.Statut.CONFIRME,
+                     "message": "Ce paiement a déjà été effectué : il ne peut pas être annulé. "
+                                + MESSAGES_ETAT.get(etat, ""),
+                     "abonnement_actif_jusqu_au": user.abonnement_actif_jusqu_au if credite or etat == "confirme" else None},
+                    status=status.HTTP_409_CONFLICT,
+                )
+            if avant.etat == ETAT_ECHOUE:
+                PaiementNita.objects.filter(pk=paiement.pk, statut=EA).update(
+                    statut=PaiementNita.Statut.ANNULE, diagnostic=avant.resume)
+                return Response({"etat": "annule", "annule": True, "message": MESSAGES_ETAT["annule"]})
+            if avant.etat != "en_attente":
+                logger.warning("Annulation NITA refusée (état non concluant) request_id=%s : %s",
+                               paiement.request_id, avant.raison)
+                return Response(
+                    {"detail": "L'état de ce paiement n'a pas pu être confirmé : annulation impossible pour l'instant."},
+                    status=status.HTTP_409_CONFLICT,
+                )
+            resultat = nita_annuler_achat(request_id=paiement.request_id, reference=paiement.reference_nita)
+        except NitaError as exc:
+            logger.warning("Annulation NITA impossible (user_id=%s, request_id=%s) : %s",
+                           request.user.id, paiement.request_id, exc)
+            return Response(
+                {"detail": "NITA est injoignable pour l'instant. Réessaie dans quelques secondes."},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+
+        if not resultat.ok:
+            PaiementNita.objects.filter(pk=paiement.pk, statut=EA).update(
+                diagnostic=f"Annulation non confirmée : {resultat.raison} | {resultat.resume}"[:1500])
+            return Response(
+                {"detail": "NITA n'a pas confirmé l'annulation. Ton paiement reste en attente ; "
+                           "si tu viens de payer, appuie sur « Vérifier mon paiement »."},
+                status=status.HTTP_409_CONFLICT,
+            )
+        PaiementNita.objects.filter(pk=paiement.pk, statut=EA).update(
+            statut=PaiementNita.Statut.ANNULE,
+            diagnostic=f"Annulé (confirmé par NITA) : {resultat.resume}"[:1500],
+        )
+        return Response({"etat": "annule", "annule": True, "message": MESSAGES_ETAT["annule"]})
 
 
 class NitaMockConfirmerView(APIView):

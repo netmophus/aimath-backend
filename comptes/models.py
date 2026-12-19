@@ -326,6 +326,8 @@ class PaiementNita(models.Model):
         CONFIRME = "confirme", "Confirmé"
         ECHOUE = "echoue", "Échoué"
         EXPIRE = "expire", "Expiré"
+        # Annulé par l'élève ET confirmé par NITA (API annulerAchat).
+        ANNULE = "annule", "Annulé"
         # Crédit annulé a posteriori : le paiement n'avait en réalité jamais
         # été encaissé (voir la commande nita_audit). La ligne est conservée.
         INVALIDE = "invalide", "Invalidé (crédit injustifié)"

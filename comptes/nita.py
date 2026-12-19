@@ -462,3 +462,99 @@ def nita_check_status(
         reponse.status_code, etat, raison, resume,
     )
     return ResultatStatut(etat, raison, resume)
+
+
+# ============================================================
+#  Annulation d'un achat non réglé + consultation du solde (lecture seule).
+#  Chemins : ceux déjà utilisés par nos appels (/api/nitaServices/...) d'abord,
+#  puis la variante documentée par le SDK officiel (/api/v2/nitaServices/...)
+#  si NITA répond 404/405 — on n'invente aucun chemin.
+# ============================================================
+
+def _appel_nita(methode: str, chemin: str, payload: dict | None, contexte: str) -> tuple[int, dict]:
+    """Appel authentifié, essaie /api/<chemin> puis /api/v2/<chemin> sur
+    404/405. Retourne (http, json). Lève NitaError si injoignable/illisible."""
+    base_url, api_key, _, _ = _config_requise()
+    jeton = nita_auth()
+    entetes = {"X-NT-API-KEY": api_key, "Authorization": f"Bearer {jeton}", "Accept": "application/json"}
+    dernier = None
+    for prefixe in ("/api", "/api/v2"):
+        url = f"{base_url}{prefixe}/{chemin}"
+        logger.info("NITA %s → %s %s", contexte, methode, url)
+        try:
+            reponse = requests.request(
+                methode, url, json=payload, headers=entetes, timeout=settings.NITA_TIMEOUT_SECONDES
+            )
+        except requests.RequestException as exc:
+            logger.exception("NITA %s → %s injoignable", contexte, url)
+            raise NitaError(f"NITA injoignable ({contexte}) : {exc}") from exc
+        dernier = reponse
+        if reponse.status_code in (404, 405) and prefixe == "/api":
+            # Peut être un « achat inconnu » métier (corps JSON) : on ne
+            # retente la variante v2 que si le corps n'est pas un JSON NITA.
+            try:
+                if isinstance(reponse.json(), dict) and "status" in reponse.json():
+                    break
+            except ValueError:
+                pass
+            continue
+        break
+    donnees = _lire_json_ou_texte(dernier, f"NITA {contexte}")
+    logger.info("NITA %s ← HTTP %s : %s", contexte, dernier.status_code, resume_diagnostic(donnees)[:500])
+    return dernier.status_code, donnees
+
+
+class ResultatAnnulation:
+    def __init__(self, ok: bool, raison: str, resume: str = ""):
+        self.ok, self.raison, self.resume = ok, raison, resume
+
+
+def nita_annuler_achat(*, request_id: str, reference: str) -> ResultatAnnulation:
+    """PUT .../achatEnLigne/annulerAchat. `ok` = NITA CONFIRME l'annulation
+    (enveloppe 200, achat identique, description « annul… »). NITA refuse
+    d'annuler un achat déjà payé ; tout doute → ok=False (rien n'est annulé
+    chez nous)."""
+    if settings.NITA_MOCK:
+        cache.set(f"nita_mock_annule_{request_id}", True)
+        return ResultatAnnulation(True, "simulé")
+    http, donnees = _appel_nita(
+        "PUT",
+        "nitaServices/achatEnLigne/annulerAchat",
+        {"codeAchat": reference, "requestId": request_id, "adresseIp": "102.45.67.89"},
+        "annulation",
+    )
+    resume = resume_diagnostic(donnees)
+    if not isinstance(donnees, dict) or http != 200:
+        return ResultatAnnulation(False, f"refusée par NITA (HTTP {http})", resume)
+    if str(donnees.get("code")) != "200":
+        return ResultatAnnulation(False, f"refusée par NITA (code {donnees.get('code')})", resume)
+    data = donnees.get("data")
+    if not isinstance(data, dict):
+        return ResultatAnnulation(False, "réponse sans détail de l'achat", resume)
+    if data.get("requestId") not in (None, "") and str(data["requestId"]) != str(request_id):
+        return ResultatAnnulation(False, "requestId différent", resume)
+    if data.get("codeAchat") not in (None, "") and str(data["codeAchat"]) != str(reference):
+        return ResultatAnnulation(False, "référence différente", resume)
+    description = str(data.get("description") or "").lower()
+    if "annul" in description and not any(m in description for m in ("impossible", "ne peut", "déjà pay", "deja pay")):
+        return ResultatAnnulation(True, "annulation confirmée par NITA", resume)
+    return ResultatAnnulation(False, "annulation non confirmée par la réponse", resume)
+
+
+def nita_solde() -> dict:
+    """GET .../account/balance (lecture seule). Retourne
+    {"solde": float|None, "brut": <réponse masquée>} ; lève NitaError."""
+    if settings.NITA_MOCK:
+        return {"solde": None, "brut": "simulé"}
+    http, donnees = _appel_nita("GET", "nitaServices/account/balance", None, "solde")
+    brut = resume_diagnostic(donnees)
+    if http != 200 or not isinstance(donnees, dict) or str(donnees.get("code")) != "200":
+        raise NitaError(f"Solde NITA indisponible (HTTP {http}) : {brut[:200]}")
+    valeur = donnees.get("data")
+    if isinstance(valeur, dict):
+        valeur = next((valeur[k] for k in ("solde", "balance", "montant", "amount") if k in valeur), None)
+    try:
+        solde = float(valeur)
+    except (TypeError, ValueError):
+        solde = None
+    return {"solde": solde, "brut": brut}

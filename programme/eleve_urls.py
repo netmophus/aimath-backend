@@ -1,6 +1,6 @@
 from django.urls import path
 
-from comptes.nita_views import EtatNitaView, InitierPaiementNitaView, VerifierPaiementNitaView
+from comptes.nita_views import AnnulerPaiementNitaView, EtatNitaView, InitierPaiementNitaView, VerifierPaiementNitaView
 from comptes.views import ActiverCarteView, MesCartesEleveView, ProfilEleveView
 
 from .eleve_views import (
@@ -51,4 +51,5 @@ urlpatterns = [
     path("nita/etat/", EtatNitaView.as_view(), name="nita-etat"),
     path("nita/initier/", InitierPaiementNitaView.as_view(), name="nita-initier"),
     path("nita/verifier/", VerifierPaiementNitaView.as_view(), name="nita-verifier"),
+    path("nita/annuler/", AnnulerPaiementNitaView.as_view(), name="nita-annuler"),
 ]

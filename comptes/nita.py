@@ -208,6 +208,21 @@ def nita_auth() -> str:
     return jeton
 
 
+class ReferenceAchat(str):
+    """Référence d'achat (str) portant, en plus, le compte bénéficiaire renvoyé
+    par saveAchatEnLigne (attribut `beneficiaire`, texte masqué)."""
+
+    beneficiaire = ""
+
+
+def _beneficiaire(echo: dict) -> str:
+    compte = str(echo.get("ComptePartenaire") or echo.get("comptePartenaire") or "")
+    if len(compte) > 4:
+        compte = "…" + compte[-4:]
+    nom = " ".join(str(echo.get(k) or "") for k in ("prenomPartenaire", "nomPartenaire")).strip()
+    return " — ".join(x for x in (nom, f"compte {compte}" if compte else "") if x)[:200]
+
+
 def nita_creer_achat(
     *, request_id: str, montant: int, motif: str, telephone_nita: str, url_callback: str
 ) -> str:
@@ -291,7 +306,9 @@ def nita_creer_achat(
         raise NitaError("Création d'achat NITA : requestId incohérent dans la réponse.")
 
     logger.info("NITA créer achat ← OK, référence=%s", reference)
-    return reference
+    ref = ReferenceAchat(reference)
+    ref.beneficiaire = _beneficiaire(echo)
+    return ref
 
 
 # ---------------------------------------------------------------------
@@ -308,13 +325,16 @@ ETAT_PAYE = "paye"
 ETAT_EN_ATTENTE = "en_attente"
 ETAT_ECHOUE = "echoue"
 ETAT_INCONNU = "inconnu"
+ETAT_BLOQUE = "bloque"
 
 # Valeurs de data.code. "0" = créé, non réglé (observé). Les codes « réglé »
 # viennent de settings.NITA_CODES_PAYES (vide tant que NITA n'a pas confirmé
 # leur signification) ; toute autre valeur reste « inconnue » et ne crédite jamais.
+# Doc officielle NITA ACHAT_EN_LIGNE (v1 = v2) : data.code "0" non payé, "1" payé,
+# "2" annulé, "3" bloqué. Les descriptions textuelles ne servent JAMAIS à décider.
 _CODE_EN_ATTENTE = {"0"}
-_MOTS_ECHEC = ("annul", "expir", "échou", "echou", "rejet", "refus")
-_MOTS_NON_REGLE = ("pas encore", "non r", "n'a pas", "impay")
+_CODE_ANNULE = {"2"}
+_CODE_BLOQUE = {"3"}
 
 _RE_TEL = re.compile(r"(?:00227|\+?227)?\d{6}(\d{2})(?!\d)")
 
@@ -368,15 +388,14 @@ def interpreter_statut_achat(
 
     code = data.get("code")
     code = "" if code is None else str(code).strip().lower()
-    description = str(data.get("description") or data.get("message") or "").lower()
-
-    if any(mot in description for mot in _MOTS_ECHEC):
-        return ETAT_ECHOUE, "achat annulé ou expiré côté NITA"
     if code in _CODE_EN_ATTENTE:
-        return ETAT_EN_ATTENTE, "créé, pas encore réglé"
+        return ETAT_EN_ATTENTE, "non payé (code 0)"
+    if code in _CODE_ANNULE:
+        return ETAT_ECHOUE, "annulé côté NITA (code 2)"
+    if code in _CODE_BLOQUE:
+        return ETAT_BLOQUE, "bloqué côté NITA (code 3)"
     if code and code in _codes_payes():
-        if any(mot in description for mot in _MOTS_NON_REGLE):
-            return ETAT_INCONNU, "code « réglé » mais description contradictoire"
+        # Le montant, s'il est renvoyé, doit être celui de la transaction créée.
         for champ in ("montant", "montantTransaction", "amount"):
             valeur = data.get(champ)
             if valeur in (None, "") or montant is None:
@@ -387,15 +406,15 @@ def interpreter_statut_achat(
             except (TypeError, ValueError):
                 return ETAT_INCONNU, "montant illisible"
             break
-        return ETAT_PAYE, "réglé"
+        return ETAT_PAYE, "payé (code 1)"
     return ETAT_INCONNU, f"état financier non reconnu (code={code or 'absent'})"
 
 
 class ResultatStatut:
     """Résultat d'une vérification : état + raison + résumé diagnostique."""
 
-    def __init__(self, etat: str, raison: str, resume: str = ""):
-        self.etat, self.raison, self.resume = etat, raison, resume
+    def __init__(self, etat: str, raison: str, resume: str = "", payeur: str = ""):
+        self.etat, self.raison, self.resume, self.payeur = etat, raison, resume, payeur
 
     @property
     def paye(self) -> bool:
@@ -461,7 +480,11 @@ def nita_check_status(
         "NITA check status ← HTTP %s → état=%s (%s) ; réponse=%s",
         reponse.status_code, etat, raison, resume,
     )
-    return ResultatStatut(etat, raison, resume)
+    payeur = ""
+    d = donnees.get("data") if isinstance(donnees, dict) else None
+    if etat == ETAT_PAYE and isinstance(d, dict) and d.get("phonePayeur"):
+        payeur = _masquer(str(d["phonePayeur"]))[:30]
+    return ResultatStatut(etat, raison, resume, payeur)
 
 
 # ============================================================
@@ -535,10 +558,9 @@ def nita_annuler_achat(*, request_id: str, reference: str) -> ResultatAnnulation
         return ResultatAnnulation(False, "requestId différent", resume)
     if data.get("codeAchat") not in (None, "") and str(data["codeAchat"]) != str(reference):
         return ResultatAnnulation(False, "référence différente", resume)
-    description = str(data.get("description") or "").lower()
-    if "annul" in description and not any(m in description for m in ("impossible", "ne peut", "déjà pay", "deja pay")):
-        return ResultatAnnulation(True, "annulation confirmée par NITA", resume)
-    return ResultatAnnulation(False, "annulation non confirmée par la réponse", resume)
+    if str(data.get("code")).strip() == "2":
+        return ResultatAnnulation(True, "annulation confirmée par NITA (code 2)", resume)
+    return ResultatAnnulation(False, f"annulation non confirmée (code {data.get('code')})", resume)
 
 
 def nita_solde() -> dict:

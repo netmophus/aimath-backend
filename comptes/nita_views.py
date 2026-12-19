@@ -35,12 +35,14 @@ from rest_framework.views import APIView
 from .cartes import formater_date_fr
 from .models import PaiementNita, User
 from .nita import (
+    ETAT_BLOQUE,
     ETAT_ECHOUE,
     ETAT_PAYE,
     PLANS_NITA,
     NitaError,
     generer_request_id,
     nita_actif,
+    ResultatAnnulation,
     nita_annuler_achat,
     nita_check_status,
     nita_creer_achat,
@@ -92,7 +94,7 @@ def _expirer_si_besoin(paiement) -> bool:
     return paiement.statut == PaiementNita.Statut.EXPIRE
 
 
-def crediter_paiement_nita(paiement_id: int, diagnostic: str = "") -> bool:
+def crediter_paiement_nita(paiement_id: int, diagnostic: str = "", payeur: str = "") -> bool:
     """Crédite l'abonnement pour ce PaiementNita SI ET SEULEMENT SI il est
     encore "en_attente" — appelée uniquement après que l'appelant a lui-même
     obtenu de NITA une PREUVE FINANCIÈRE (ResultatStatut.paye), jamais sur la
@@ -121,7 +123,9 @@ def crediter_paiement_nita(paiement_id: int, diagnostic: str = "") -> bool:
         paiement.date_confirmation = timezone.now()
         if diagnostic:
             paiement.diagnostic = diagnostic
-        paiement.save(update_fields=["statut", "date_confirmation", "diagnostic"])
+        if payeur:
+            paiement.payeur_masque = payeur
+        paiement.save(update_fields=["statut", "date_confirmation", "diagnostic", "payeur_masque"])
 
         telephone = user.telephone
 
@@ -163,12 +167,16 @@ def verifier_paiement(paiement_id: int, *, forcer: bool = False) -> dict:
     )
 
     if resultat.etat == ETAT_PAYE:
-        credite = crediter_paiement_nita(paiement_id, diagnostic=resultat.resume)
+        credite = crediter_paiement_nita(paiement_id, diagnostic=resultat.resume, payeur=resultat.payeur)
         return {"etat": PaiementNita.objects.get(pk=paiement_id).statut, "credite": credite}
 
-    if resultat.etat == ETAT_ECHOUE:
+    if resultat.etat == ETAT_ECHOUE:  # data.code "2" : annulé chez NITA
         PaiementNita.objects.filter(pk=paiement_id, statut=EA).update(
-            statut=PaiementNita.Statut.ECHOUE, diagnostic=resultat.resume
+            statut=PaiementNita.Statut.ANNULE, diagnostic=resultat.resume
+        )
+    elif resultat.etat == ETAT_BLOQUE:  # data.code "3" : conservé, jamais crédité
+        PaiementNita.objects.filter(pk=paiement_id, statut=EA).update(
+            statut=PaiementNita.Statut.BLOQUE, diagnostic=resultat.resume
         )
     else:
         PaiementNita.objects.filter(pk=paiement_id, statut=EA).update(diagnostic=resultat.resume)
@@ -182,6 +190,7 @@ MESSAGES_ETAT = {
     "confirme": "✅ Paiement confirmé, abonnement crédité.",
     "echoue": "Le paiement a échoué ou a été annulé. Tu peux générer une nouvelle référence.",
     "expire": "Cette référence a expiré. Génère une nouvelle référence.",
+    "bloque": "Ce paiement est bloqué chez NITA. Contacte le support avec ta référence.",
     "annule": "Paiement annulé. Tu peux générer une nouvelle référence.",
     "invalide": "Ce paiement a été invalidé. Contacte le support si tu as réellement payé.",
 }
@@ -273,8 +282,9 @@ class InitierPaiementNitaView(APIView):
                 status=status.HTTP_502_BAD_GATEWAY,
             )
 
-        paiement.reference_nita = reference
-        paiement.save(update_fields=["reference_nita"])
+        paiement.reference_nita = str(reference)
+        paiement.beneficiaire = getattr(reference, "beneficiaire", "") or ""
+        paiement.save(update_fields=["reference_nita", "beneficiaire"])
         return Response({**_serialiser(paiement), "repris": False}, status=status.HTTP_201_CREATED)
 
 
@@ -292,10 +302,33 @@ class NitaCallbackView(APIView):
     def post(self, request):
         if not nita_actif():
             return Response({"detail": "Désactivé."}, status=status.HTTP_200_OK)
-        request_id = request.data.get("requestId") or request.query_params.get("requestId")
-        if not request_id:
-            return Response({"detail": "requestId manquant."}, status=status.HTTP_200_OK)
-        paiement = PaiementNita.objects.filter(request_id=request_id).first()
+        return self._traiter(request)
+
+    def get(self, request):
+        """Notification v1 : GET ?status=1&transaction_id=ACHAT… (non signée).
+        transaction_id = codeAchat (notre reference_nita), PAS le requestId.
+        `status` n'est jamais utilisé : seule la vérification checkAchatStatus compte."""
+        if not nita_actif():
+            return Response({"detail": "Désactivé."}, status=status.HTTP_200_OK)
+        return self._traiter(request)
+
+    def _traiter(self, request):
+        data = getattr(request, "data", None) or {}
+        if request.headers.get("X-NT-SIGNATURE"):
+            # v2 (futur) : notification signée HMAC. Non exploitée tant que le compte est en v1 ;
+            # de toute façon rien n'est cru sans checkAchatStatus.
+            logger.info("Callback NITA : en-tête de signature HMAC reçu (ignoré en v1).")
+        request_id = data.get("requestId") or request.query_params.get("requestId")
+        transaction_id = (
+            request.query_params.get("transaction_id") or data.get("transaction_id")
+            or data.get("codeAchat") or request.query_params.get("codeAchat")
+        )
+        if not request_id and not transaction_id:
+            return Response({"detail": "Identifiant de transaction manquant."}, status=status.HTTP_200_OK)
+        if request_id:
+            paiement = PaiementNita.objects.filter(request_id=request_id).first()
+        else:
+            paiement = PaiementNita.objects.filter(reference_nita=str(transaction_id)).first()
         if paiement is None:
             return Response({"detail": "requestId inconnu."}, status=status.HTTP_200_OK)
         if paiement.statut == PaiementNita.Statut.CONFIRME:
@@ -396,7 +429,7 @@ class AnnulerPaiementNitaView(APIView):
                 telephone_nita=telephone_nita, montant=paiement.montant,
             )
             if avant.etat == ETAT_PAYE:
-                credite = crediter_paiement_nita(paiement.pk, diagnostic=avant.resume)
+                credite = crediter_paiement_nita(paiement.pk, diagnostic=avant.resume, payeur=avant.payeur)
                 etat = PaiementNita.objects.get(pk=paiement.pk).statut
                 user = User.objects.get(pk=paiement.user_id)
                 return Response(
@@ -417,7 +450,30 @@ class AnnulerPaiementNitaView(APIView):
                     {"detail": "L'état de ce paiement n'a pas pu être confirmé : annulation impossible pour l'instant."},
                     status=status.HTTP_409_CONFLICT,
                 )
-            resultat = nita_annuler_achat(request_id=paiement.request_id, reference=paiement.reference_nita)
+            try:
+                resultat = nita_annuler_achat(request_id=paiement.request_id, reference=paiement.reference_nita)
+            except NitaError as exc:
+                # Timeout / erreur 500 : on ne suppose rien, on relit le statut réel.
+                logger.warning("Annulation NITA en erreur (request_id=%s) : %s", paiement.request_id, exc)
+                resultat = ResultatAnnulation(False, "erreur d'appel", "")
+            if not resultat.ok:
+                apres = nita_check_status(
+                    request_id=paiement.request_id, reference=paiement.reference_nita,
+                    telephone_nita=telephone_nita, montant=paiement.montant,
+                )
+                if apres.etat == ETAT_PAYE:
+                    credite = crediter_paiement_nita(paiement.pk, diagnostic=apres.resume, payeur=apres.payeur)
+                    etat = PaiementNita.objects.get(pk=paiement.pk).statut
+                    user = User.objects.get(pk=paiement.user_id)
+                    return Response(
+                        {"etat": etat, "annule": False, "confirme": etat == "confirme",
+                         "message": "Ce paiement a été effectué entre-temps : il ne peut pas être annulé. "
+                                    + MESSAGES_ETAT.get(etat, ""),
+                         "abonnement_actif_jusqu_au": user.abonnement_actif_jusqu_au if etat == "confirme" else None},
+                        status=status.HTTP_409_CONFLICT,
+                    )
+                if apres.etat == ETAT_ECHOUE:  # code 2 confirmé par NITA
+                    resultat = ResultatAnnulation(True, "code 2 constaté", apres.resume)
         except NitaError as exc:
             logger.warning("Annulation NITA impossible (user_id=%s, request_id=%s) : %s",
                            request.user.id, paiement.request_id, exc)

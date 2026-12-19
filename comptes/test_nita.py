@@ -61,7 +61,9 @@ class InterpretationTests(SimpleTestCase):
 
     def test_paiement_annule_ou_expire(self):
         self.assertEqual(lire(reponse_check("2", "Achat annulé")), ETAT_ECHOUE)
-        self.assertEqual(lire(reponse_check("0", "Référence expirée")), ETAT_ECHOUE)
+        # Les descriptions ne décident JAMAIS : seul data.code compte.
+        self.assertEqual(lire(reponse_check("0", "Référence expirée")), ETAT_EN_ATTENTE)
+        self.assertEqual(lire(reponse_check("3", "")), "bloque")
 
     def test_montant_incorrect(self):
         self.assertEqual(lire(reponse_check("1", "", montant=500)), ETAT_INCONNU)
@@ -76,7 +78,8 @@ class InterpretationTests(SimpleTestCase):
         self.assertEqual(lire("texte"), ETAT_INCONNU)
         self.assertEqual(lire(reponse_check(None, "")), ETAT_INCONNU)
         self.assertEqual(lire(reponse_check("7", "?")), ETAT_INCONNU)
-        self.assertEqual(lire(reponse_check("1", "pas encore réglé")), ETAT_INCONNU)
+        self.assertEqual(lire(reponse_check("1", "pas encore réglé")), ETAT_PAYE)  # description ignorée
+        self.assertEqual(lire(reponse_check("4", "payé")), ETAT_INCONNU)
 
     def test_code_enveloppe_non_200_ou_erreur_nita(self):
         err = {"status": "error", "code": 500, "message": "requête en cours de traitement", "data": None}
@@ -142,8 +145,8 @@ class ParcoursTests(TestCase):
             return ResultatStatut(e, r, "resume")
         return mock.patch("comptes.nita_views.nita_check_status", side_effect=faux)
 
-    def donnees_pour(self, rid, code, desc=""):
-        return {"status": "Success", "code": 200, "data": {"code": code, "requestId": rid, "codeAchat": REF, "description": desc}}
+    def donnees_pour(self, rid, code, desc="", **extra):
+        return {"status": "Success", "code": 200, "data": {"code": code, "requestId": rid, "codeAchat": REF, "description": desc, **extra}}
 
     def abo(self):
         return User.objects.get(pk=self.user.pk).abonnement_actif_jusqu_au
@@ -209,7 +212,7 @@ class ParcoursTests(TestCase):
         rid = self.initier().data["requestId"]
         with self.check(self.donnees_pour(rid, "2", "Achat annulé")):
             r = self.verifier(rid)
-        self.assertEqual(r.data["etat"], "echoue")
+        self.assertEqual(r.data["etat"], "annule")
         self.assertIsNone(self.abo())
         # un paiement échoué ne peut plus être crédité, même par erreur
         from comptes.nita_views import crediter_paiement_nita

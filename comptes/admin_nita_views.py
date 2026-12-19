@@ -44,6 +44,8 @@ def _ligne(p: PaiementNita) -> dict:
         "statut_label": p.get_statut_display(),
         "reference": p.reference_nita or "",
         "request_id": p.request_id,
+        "payeur": p.payeur_masque,
+        "beneficiaire": p.beneficiaire,
     }
 
 
@@ -70,6 +72,8 @@ class AdminNitaResumeView(APIView):
         maintenant = timezone.localtime()
         debut_jour = maintenant.replace(hour=0, minute=0, second=0, microsecond=0)
         debut_mois = debut_jour.replace(day=1)
+        debut_annee = debut_mois.replace(month=1)
+        dernier = PaiementNita.objects.exclude(beneficiaire="").order_by("-date_creation").first()
 
         def total(qs):
             return qs.aggregate(t=Sum("montant"))["t"] or 0
@@ -85,6 +89,12 @@ class AdminNitaResumeView(APIView):
             "nombre_confirme": conf.count(),
             "aujourdhui": total(conf.filter(date_confirmation__gte=debut_jour)),
             "ce_mois": total(conf.filter(date_confirmation__gte=debut_mois)),
+            "cette_annee": total(conf.filter(date_confirmation__gte=debut_annee)),
+            "beneficiaire": dernier.beneficiaire if dernier else "",
+            "beneficiaire_note": (
+                "Compte partenaire renvoyé par NITA à la création de la dernière référence."
+                if dernier else "Pas encore connu : il est lu dans la réponse NITA dès la prochaine référence générée."
+            ),
             "par_statut": par_statut,
             "commissions": None,
             "commissions_note": "Commission non fournie par l'API NITA utilisée : aucune valeur n'est estimée.",
@@ -141,10 +151,10 @@ class AdminNitaExportView(APIView):
         reponse.write("﻿")  # BOM : Excel lit correctement les accents
         w = csv.writer(reponse, delimiter=";")
         w.writerow(["Date", "Confirmé le", "Élève", "Téléphone", "Montant FCFA", "Durée (j)",
-                    "Statut", "Référence NITA", "Request ID", "Commission"])
+                    "Statut", "Référence NITA", "Request ID", "Payeur", "Commission"])
         for p in _filtrer(request).iterator():
             l = _ligne(p)
             w.writerow([_cellule(x) for x in (
                 l["date"], l["date_confirmation"] or "", l["eleve"], l["telephone"], l["montant"],
-                l["duree_jours"], l["statut_label"], l["reference"], l["request_id"], "non disponible")])
+                l["duree_jours"], l["statut_label"], l["reference"], l["request_id"], l["payeur"], "non disponible")])
         return reponse

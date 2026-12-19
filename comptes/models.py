@@ -328,6 +328,8 @@ class PaiementNita(models.Model):
         EXPIRE = "expire", "Expiré"
         # Annulé par l'élève ET confirmé par NITA (API annulerAchat).
         ANNULE = "annule", "Annulé"
+        # data.code "3" chez NITA : conservé, jamais crédité automatiquement.
+        BLOQUE = "bloque", "Bloqué"
         # Crédit annulé a posteriori : le paiement n'avait en réalité jamais
         # été encaissé (voir la commande nita_audit). La ligne est conservée.
         INVALIDE = "invalide", "Invalidé (crédit injustifié)"
@@ -357,6 +359,10 @@ class PaiementNita(models.Model):
     # Résumé NON secret de la dernière réponse de checkAchatStatus (téléphones
     # masqués), pour comprendre a posteriori pourquoi un paiement l'est ou non.
     diagnostic = models.TextField("diagnostic NITA", blank=True, default="")
+    # Compte partenaire bénéficiaire renvoyé à la création (masqué) et numéro du
+    # payeur renvoyé par checkAchatStatus quand l'achat est payé (masqué).
+    beneficiaire = models.CharField("compte bénéficiaire", max_length=200, blank=True, default="")
+    payeur_masque = models.CharField("payeur (masqué)", max_length=30, blank=True, default="")
 
     class Meta:
         verbose_name = "paiement NITA"

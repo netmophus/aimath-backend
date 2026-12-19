@@ -16,8 +16,8 @@ def _http(corps, status=200):
     return r
 
 
-def reponse_annul(desc="Achat annulé", **extra):
-    d = {"code": "2", "requestId": "FAH-1", "codeAchat": "ACH1", "description": desc}
+def reponse_annul(desc="Achat annulé", code="2", **extra):
+    d = {"code": code, "requestId": "FAH-1", "codeAchat": "ACH1", "description": desc}
     d.update(extra)
     return {"status": "Success", "code": 200, "data": d}
 
@@ -38,8 +38,8 @@ class ClientAnnulationSoldeTests(SimpleTestCase):
 
     def test_annulation_refusee_ou_ambigue(self):
         for corps in (
-            reponse_annul("Impossible d'annuler : achat déjà payé"),
-            reponse_annul("L'achat est toujours en cours"),
+            reponse_annul("annulé", code="1"),  # pas le code 2 : pas une annulation
+            reponse_annul("Achat annulé", code="0"),  # la description ne compte pas
             reponse_annul(requestId="AUTRE"),
             reponse_annul(codeAchat="AUTRE"),
             {"status": "error", "code": 500, "data": None},
@@ -118,8 +118,70 @@ class AnnulationParcoursTests(ParcoursTests):
         rid = self.initier().data["requestId"]
         with self.check(self.donnees_pour(rid, "0", "pas encore réglé")), mock.patch(
                 "comptes.nita_views.nita_annuler_achat", side_effect=NitaError("x")):
-            self.assertEqual(self.annuler(rid).status_code, 502)
+            # Erreur d'annulation : le statut réel est relu (non payé) et rien ne change.
+            self.assertEqual(self.annuler(rid).status_code, 409)
         self.assertEqual(PaiementNita.objects.get(request_id=rid).statut, "en_attente")
+
+    def test_erreur_d_annulation_mais_nita_dit_annule(self):
+        rid = self.initier().data["requestId"]
+        etats = iter([self.donnees_pour(rid, "0"), self.donnees_pour(rid, "2")])
+        def faux(**kw):
+            from comptes.nita import ResultatStatut, interpreter_statut_achat as it
+            e, r = it(next(etats), request_id=kw["request_id"], reference=kw["reference"], montant=kw["montant"])
+            return ResultatStatut(e, r, "resume")
+        with mock.patch("comptes.nita_views.nita_check_status", side_effect=faux), mock.patch(
+                "comptes.nita_views.nita_annuler_achat", side_effect=NitaError("timeout")):
+            self.assertEqual(self.annuler(rid).status_code, 200)
+        self.assertEqual(PaiementNita.objects.get(request_id=rid).statut, "annule")
+
+    def test_erreur_d_annulation_mais_paiement_arrive(self):
+        rid = self.initier().data["requestId"]
+        etats = iter([self.donnees_pour(rid, "0"), self.donnees_pour(rid, "1", "", phonePayeur="22796648383")])
+        def faux(**kw):
+            from comptes.nita import ResultatStatut, interpreter_statut_achat as it
+            e, r = it(next(etats), request_id=kw["request_id"], reference=kw["reference"], montant=kw["montant"])
+            return ResultatStatut(e, r, "resume", "+227****83")
+        with mock.patch("comptes.nita_views.nita_check_status", side_effect=faux), mock.patch(
+                "comptes.nita_views.nita_annuler_achat", side_effect=NitaError("500")):
+            self.assertEqual(self.annuler(rid).status_code, 409)
+        p = PaiementNita.objects.get(request_id=rid)
+        self.assertEqual((p.statut, p.payeur_masque), ("confirme", "+227****83"))
+        self.assertEqual(self.sms.call_count, 1)
+
+    def test_callback_get_transaction_id_est_le_code_achat(self):
+        rid = self.initier().data["requestId"]
+        c = APIClient()  # PUBLIC : aucune authentification
+        with self.check(self.donnees_pour(rid, "0")):
+            r = c.get(f"/api/nita/callback/?status=1&transaction_id={REF}")
+        self.assertEqual(r.status_code, 200)
+        self.assertIsNone(self.abo())  # status=1 dans l'URL ne prouve rien
+        self.sms.assert_not_called()
+        with self.check(self.donnees_pour(rid, "1")):
+            c.get(f"/api/nita/callback/?status=1&transaction_id={REF}")
+            c.get(f"/api/nita/callback/?status=1&transaction_id={REF}")
+        self.assertIsNotNone(self.abo())
+        self.assertEqual(self.sms.call_count, 1)
+        self.assertEqual(c.get("/api/nita/callback/?transaction_id=INCONNU").status_code, 200)
+
+    def test_code_bloque_conserve_sans_credit(self):
+        rid = self.initier().data["requestId"]
+        with self.check(self.donnees_pour(rid, "3")):
+            r = self.verifier(rid)
+        self.assertEqual(r.data["etat"], "bloque")
+        self.assertIsNone(self.abo())
+
+    def test_rapprochement_ne_credite_que_le_paye(self):
+        from django.core.management import call_command
+        rid = self.initier().data["requestId"]
+        with self.check(self.donnees_pour(rid, "0")), mock.patch("comptes.management.commands.nita_rapprocher.time.sleep"):
+            call_command("nita_rapprocher", stdout=mock.Mock())
+        self.assertIsNone(self.abo())
+        PaiementNita.objects.update(derniere_verification=None)
+        with self.check(self.donnees_pour(rid, "1")), mock.patch("comptes.management.commands.nita_rapprocher.time.sleep"):
+            call_command("nita_rapprocher", stdout=mock.Mock())
+            call_command("nita_rapprocher", stdout=mock.Mock())
+        self.assertIsNotNone(self.abo())
+        self.assertEqual(self.sms.call_count, 1)
 
     def test_paiement_d_un_autre_eleve_et_double_annulation(self):
         rid = self.initier().data["requestId"]

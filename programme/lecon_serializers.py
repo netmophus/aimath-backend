@@ -19,6 +19,7 @@ ressources "url" sont gérées en écriture pour l'instant.
 from django.db import transaction
 from rest_framework import serializers
 
+from .acces import CLES_ACCES, droits_depuis_est_gratuit, droits_lecon, est_tout_gratuit, normaliser_droits, politique_globale
 from .models import Exercice, Lecon, Notion, Ressource, Video
 from .programme_serializers import construire_libelle
 
@@ -37,7 +38,7 @@ def construire_chemin(notion: Notion) -> str:
 class ExerciceSerializer(serializers.ModelSerializer):
     class Meta:
         model = Exercice
-        fields = ["id", "enonce", "corrige", "difficulte", "ordre"]
+        fields = ["id", "enonce", "corrige", "difficulte", "ordre", "acces_enonce", "acces_corrige"]
 
 
 class VideoSerializer(serializers.ModelSerializer):
@@ -59,7 +60,7 @@ class ExerciceEcritureSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Exercice
-        fields = ["id", "enonce", "corrige", "difficulte", "ordre"]
+        fields = ["id", "enonce", "corrige", "difficulte", "ordre", "acces_enonce", "acces_corrige"]
 
 
 class VideoEcritureSerializer(serializers.ModelSerializer):
@@ -95,11 +96,32 @@ class LeconListeSerializer(serializers.ModelSerializer):
     chemin = serializers.SerializerMethodField()
     nb_exercices = serializers.SerializerMethodField()
     nb_videos = serializers.SerializerMethodField()
+    acces_resume = serializers.SerializerMethodField()
+    nb_rubriques_gratuites = serializers.SerializerMethodField()
+    nb_rubriques_premium = serializers.SerializerMethodField()
+
+    def _droits(self, obj: Lecon) -> dict:
+        if "_politique" not in self.context:
+            self.context["_politique"] = politique_globale()
+        return droits_lecon(obj, self.context["_politique"])
+
+    def get_nb_rubriques_gratuites(self, obj: Lecon) -> int:
+        return sum(v == "gratuit" for v in self._droits(obj).values())
+
+    def get_nb_rubriques_premium(self, obj: Lecon) -> int:
+        return sum(v == "premium" for v in self._droits(obj).values())
+
+    def get_acces_resume(self, obj: Lecon) -> str:
+        """« gratuit » (tout), « premium » (le cours l'est) ou « mixte »."""
+        droits = self._droits(obj)
+        if est_tout_gratuit(droits):
+            return "gratuit"
+        return "premium" if droits["cours"] == "premium" else "mixte"
 
     class Meta:
         model = Lecon
         fields = [
-            "id", "titre", "statut", "est_gratuit", "notion", "chemin",
+            "id", "titre", "statut", "est_gratuit", "acces_resume", "nb_rubriques_gratuites", "nb_rubriques_premium", "notion", "chemin",
             "nb_exercices", "nb_videos", "cree_le", "modifie_le",
         ]
 
@@ -126,11 +148,20 @@ class LeconDetailSerializer(serializers.ModelSerializer):
     exercices = ExerciceSerializer(many=True, read_only=True)
     videos = VideoSerializer(many=True, read_only=True)
     ressources = RessourceSerializer(many=True, read_only=True)
+    acces_rubriques = serializers.SerializerMethodField()
+    acces_personnalise = serializers.SerializerMethodField()
+
+    def get_acces_rubriques(self, obj: Lecon) -> dict:
+        """Droit EFFECTIF (gratuit/premium) de chaque rubrique, réglage explicite ou règle héritée."""
+        return droits_lecon(obj)
+
+    def get_acces_personnalise(self, obj: Lecon) -> bool:
+        return bool(normaliser_droits(obj.acces_rubriques))
 
     class Meta:
         model = Lecon
         fields = [
-            "id", "titre", "statut", "est_gratuit",
+            "id", "titre", "statut", "est_gratuit", "acces_rubriques", "acces_personnalise",
             "notion",
             "histoire",
             "objectifs_pedagogiques",
@@ -168,11 +199,19 @@ class LeconEcritureSerializer(serializers.ModelSerializer):
     exercices = ExerciceEcritureSerializer(many=True, required=False)
     videos = VideoEcritureSerializer(many=True, required=False)
     ressources = RessourceEcritureSerializer(many=True, required=False)
+    acces_rubriques = serializers.DictField(child=serializers.ChoiceField(choices=["gratuit", "premium"]), required=False)
+
+    def validate_acces_rubriques(self, valeur: dict) -> dict:
+        inconnues = set(valeur) - set(CLES_ACCES)
+        if inconnues:
+            raise serializers.ValidationError(f"Rubriques inconnues : {', '.join(sorted(inconnues))}.")
+        # Réglage complet : les rubriques omises prennent la politique par défaut.
+        return politique_globale() | valeur
 
     class Meta:
         model = Lecon
         fields = [
-            "notion", "titre",
+            "notion", "titre", "acces_rubriques",
             "histoire",
             "objectifs_pedagogiques",
             "prerequis_texte", "prerequis_lecons",
@@ -206,6 +245,7 @@ class LeconEcritureSerializer(serializers.ModelSerializer):
         videos_data = validated_data.pop("videos", [])
         ressources_data = validated_data.pop("ressources", [])
         prerequis_lecons = validated_data.pop("prerequis_lecons", [])
+        self._appliquer_acces(validated_data, creation=True)
 
         with transaction.atomic():
             lecon = Lecon.objects.create(**validated_data)
@@ -220,6 +260,7 @@ class LeconEcritureSerializer(serializers.ModelSerializer):
         videos_data = validated_data.pop("videos", None)
         ressources_data = validated_data.pop("ressources", None)
         prerequis_lecons = validated_data.pop("prerequis_lecons", None)
+        self._appliquer_acces(validated_data, creation=False)
 
         with transaction.atomic():
             for attr, value in validated_data.items():
@@ -235,6 +276,19 @@ class LeconEcritureSerializer(serializers.ModelSerializer):
             if ressources_data is not None:
                 self._synchroniser(instance.ressources, Ressource, ressources_data)
         return instance
+
+    @staticmethod
+    def _appliquer_acces(donnees: dict, *, creation: bool) -> None:
+        """Droits par rubrique. Réglage fourni = fait foi (et `est_gratuit` en est déduit). Seulement l'ancien
+        interrupteur `est_gratuit` fourni = réglage équivalent à l'ancienne règle. Création sans rien : politique
+        par défaut (modifiable en administration)."""
+        if "acces_rubriques" in donnees:
+            donnees["est_gratuit"] = est_tout_gratuit(donnees["acces_rubriques"])
+        elif "est_gratuit" in donnees:
+            donnees["acces_rubriques"] = droits_depuis_est_gratuit(donnees["est_gratuit"])
+        elif creation:
+            donnees["acces_rubriques"] = politique_globale()
+            donnees["est_gratuit"] = est_tout_gratuit(donnees["acces_rubriques"])
 
     @staticmethod
     def _synchroniser(related_manager, model, items_data: list) -> None:

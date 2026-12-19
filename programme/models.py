@@ -179,6 +179,13 @@ class Lecon(models.Model):
         help_text="Accessible sans abonnement. Indépendant du statut de publication.",
     )
 
+    # Droits d'accès PAR RUBRIQUE : {"cours": "gratuit", "sujet_corrige": "premium", …}
+    # (clés et politique par défaut : voir programme.acces). VIDE = aucun réglage
+    # par rubrique : la leçon suit alors l'ancienne règle `est_gratuit` (toute la
+    # leçon gratuite, ou premium avec aperçu) — c'est ce qui préserve les droits
+    # des leçons existantes sans toucher à leurs données.
+    acces_rubriques = models.JSONField("droits d'accès par rubrique", default=dict, blank=True, db_default={})
+
     statut = models.CharField(
         max_length=20, choices=Statut.choices, default=Statut.BROUILLON
     )
@@ -187,6 +194,20 @@ class Lecon(models.Model):
 
     def __str__(self):
         return self.titre
+
+
+class PolitiqueAcces(models.Model):
+    """Politique commerciale PAR DÉFAUT (une seule ligne) : droits Gratuit/Premium
+    de chaque rubrique, appliqués aux nouvelles leçons et proposés à l'application en
+    masse. Modifiable depuis l'administration, sans redéploiement. Vide = politique
+    du code (programme.acces.POLITIQUE_DEFAUT)."""
+
+    rubriques = models.JSONField(default=dict, blank=True)
+    modifie_le = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "politique d'accès par défaut"
+        verbose_name_plural = "politique d'accès par défaut"
 
 
 class Exercice(models.Model):
@@ -204,6 +225,16 @@ class Exercice(models.Model):
         max_length=20, choices=Difficulte.choices, default=Difficulte.MOYEN
     )
     ordre = models.PositiveSmallIntegerField(default=0)
+
+    class Acces(models.TextChoices):
+        HERITE = 'herite', "Selon la leçon"
+        GRATUIT = 'gratuit', "Gratuit"
+        PREMIUM = 'premium', "Premium"
+
+    # Réglage individuel : « herite » = droit de la rubrique de la leçon
+    # (exercices_enonces / exercices_corrections), sinon Gratuit ou Premium.
+    acces_enonce = models.CharField(max_length=10, choices=Acces.choices, default=Acces.HERITE, db_default='herite')
+    acces_corrige = models.CharField(max_length=10, choices=Acces.choices, default=Acces.HERITE, db_default='herite')
 
     class Meta:
         ordering = ['ordre']

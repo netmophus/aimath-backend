@@ -4,7 +4,7 @@ Client local de l'API « contenus pédagogiques » de FAHIMTA (production).
 
 Les jetons ne sont JAMAIS dans le dépôt : ils vivent dans le dossier ~/.fahimta/ (ou $FAHIMTA_CONTENU_DIR), un fichier par niveau :
     contenu-lecture.env     contenu-ecriture.env
-chacun contenant deux lignes :  FAHIMTA_API=https://api-pilot.myfahimta.com   et   FAHIMTA_TOKEN=fct_...
+(l'API est jointe par le relais du site, le domaine de l'API étant verrouillé) chacun contenant deux lignes :  FAHIMTA_API=https://myfahimta.com   et   FAHIMTA_TOKEN=fct_...
 
 Exemples :
     python fahimta_contenu.py moi

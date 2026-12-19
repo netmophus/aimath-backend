@@ -52,6 +52,30 @@ class ClientAnnulationSoldeTests(SimpleTestCase):
         with a, b:
             self.assertFalse(nita_annuler_achat(request_id="FAH-1", reference="ACH1").ok)
 
+    def test_reponse_reelle_d_annulation_et_corps_unique(self):
+        # Réponse réelle observée le 19/12/2026 (v1).
+        reelle = {"status": "Success", "code": 200, "message": "Achat annulé avec succès",
+                  "data": {"code": "2", "requestId": "FAH-1", "codeAchat": "ACH1",
+                           "description": "L'achat a été annulé par l'utilisateur ou le système. "}}
+        a, b = self.appel(reelle)
+        with a, b as req:
+            self.assertTrue(nita_annuler_achat(request_id="FAH-1", reference="ACH1").ok)
+            nita_annuler_achat(request_id="FAH-1", reference="ACH1")
+        c1, c2 = (c.kwargs["json"] for c in req.call_args_list)
+        self.assertEqual((c1["codeAchat"], c1["requestId"]), ("ACH1", "FAH-1"))
+        self.assertNotEqual((c1["latTransaction"], c1["longTransaction"]), (c2["latTransaction"], c2["longTransaction"]))
+
+    def test_verification_au_corps_toujours_different(self):
+        from comptes.nita import nita_check_status
+        rep = _http({"status": "Success", "code": 200, "data": {"code": "0", "requestId": "FAH-1", "codeAchat": "ACH1"}})
+        with mock.patch("comptes.nita.nita_auth", return_value="jwt"), mock.patch(
+                "comptes.nita.requests.post", return_value=rep) as post:
+            for _ in range(2):
+                nita_check_status(request_id="FAH-1", reference="ACH1", telephone_nita="0022790000001", montant=2000)
+        p1, p2 = (c.kwargs["json"] for c in post.call_args_list)
+        self.assertNotEqual(p1, p2)  # NITA rejette un corps identique à un précédent
+        self.assertEqual((p1["codeAchat"], p1["requestId"]), (p2["codeAchat"], p2["requestId"]))
+
     def test_solde_lu_en_get(self):
         a, b = self.appel({"status": "Success", "code": 200, "data": 12500.5})
         with a, b as req:

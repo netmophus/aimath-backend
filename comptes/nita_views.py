@@ -447,7 +447,7 @@ class AnnulerPaiementNitaView(APIView):
                 logger.warning("Annulation NITA refusée (état non concluant) request_id=%s : %s",
                                paiement.request_id, avant.raison)
                 return Response(
-                    {"detail": "L'état de ce paiement n'a pas pu être confirmé : annulation impossible pour l'instant."},
+                    {"detail": f"Annulation impossible pour l'instant : l'état du paiement n'a pas pu être confirmé par NITA ({avant.raison}). Réessaie dans un instant."},
                     status=status.HTTP_409_CONFLICT,
                 )
             try:
@@ -486,7 +486,7 @@ class AnnulerPaiementNitaView(APIView):
             PaiementNita.objects.filter(pk=paiement.pk, statut=EA).update(
                 diagnostic=f"Annulation non confirmée : {resultat.raison} | {resultat.resume}"[:1500])
             return Response(
-                {"detail": "NITA n'a pas confirmé l'annulation. Ton paiement reste en attente ; "
+                {"detail": f"NITA n'a pas confirmé l'annulation ({resultat.raison}). Ton paiement reste en attente ; "
                            "si tu viens de payer, appuie sur « Vérifier mon paiement »."},
                 status=status.HTTP_409_CONFLICT,
             )

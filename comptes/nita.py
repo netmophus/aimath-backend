@@ -31,6 +31,7 @@ par prudence, par défense en profondeur.
 
 import json
 import logging
+import random
 import re
 import uuid
 
@@ -106,6 +107,21 @@ def generer_request_id() -> str:
 #  Client HTTP NITA — chaque fonction bascule sur une réponse SIMULÉE si
 #  settings.NITA_MOCK est vrai, sans jamais toucher au réseau dans ce cas.
 # ============================================================
+
+def _coordonnees_uniques() -> dict:
+    """Champs de géolocalisation (optionnels dans le SDK NITA) rendus UNIQUES à
+    chaque appel. Constat réel (19/12/2026) : checkAchatStatus renvoie
+    {"status":"error","code":500,"message":"une requête aux mêmes informations
+    est en cours de traitement…"} pour toute requête au corps IDENTIQUE à une
+    précédente — y compris des minutes après, y compris pour annulerAchat suivi
+    d'un contrôle. Un corps légèrement différent est accepté. Sans cela, une
+    vérification après paiement pouvait rester bloquée indéfiniment. Les valeurs
+    restent autour de Niamey ; ce n'est qu'un décalage de quelques mètres."""
+    return {
+        "latTransaction": f"{13.5116 + random.uniform(-0.002, 0.002):.6f}",
+        "longTransaction": f"{2.1254 + random.uniform(-0.002, 0.002):.6f}",
+    }
+
 
 def _config_requise() -> tuple[str, str, str, str]:
     """Lève NitaError si un seul des 4 réglages NITA_* manque — jamais de
@@ -216,9 +232,9 @@ class ReferenceAchat(str):
 
 
 def _beneficiaire(echo: dict) -> str:
-    compte = str(echo.get("ComptePartenaire") or echo.get("comptePartenaire") or "")
-    if len(compte) > 4:
-        compte = "…" + compte[-4:]
+    compte = str(echo.get("comptePartenaire") or echo.get("ComptePartenaire") or "")
+    if re.fullmatch(r"[\d\s+-]{6,}", compte):  # numéro de compte : on ne garde que la fin
+        compte = "…" + re.sub(r"\D", "", compte)[-4:]
     nom = " ".join(str(echo.get(k) or "") for k in ("prenomPartenaire", "nomPartenaire")).strip()
     return " — ".join(x for x in (nom, f"compte {compte}" if compte else "") if x)[:200]
 
@@ -371,7 +387,8 @@ def interpreter_statut_achat(
     except (TypeError, ValueError):
         code_enveloppe = 0
     if code_enveloppe != 200:
-        return ETAT_INCONNU, f"appel non abouti (code enveloppe {code_enveloppe or 'absent'})"
+        message = str(donnees.get("message") or "")[:120]
+        return ETAT_INCONNU, f"appel non abouti (code enveloppe {code_enveloppe or 'absent'}) : {message}"
 
     data = donnees.get("data")
     if not isinstance(data, dict):
@@ -445,6 +462,7 @@ def nita_check_status(
         "codeAchat": reference,
         "phoneClient": telephone_nita,
         "adresseIp": "102.45.67.89",
+        **_coordonnees_uniques(),
     }
     url = f"{base_url}/api/nitaServices/achatEnLigne/checkAchatStatus"
     logger.info("NITA check status → POST %s payload=%s", url, _masquer(repr(payload)))
@@ -543,7 +561,7 @@ def nita_annuler_achat(*, request_id: str, reference: str) -> ResultatAnnulation
     http, donnees = _appel_nita(
         "PUT",
         "nitaServices/achatEnLigne/annulerAchat",
-        {"codeAchat": reference, "requestId": request_id, "adresseIp": "102.45.67.89"},
+        {"codeAchat": reference, "requestId": request_id, "adresseIp": "102.45.67.89", **_coordonnees_uniques()},
         "annulation",
     )
     resume = resume_diagnostic(donnees)

@@ -403,3 +403,6 @@ class PromptSectionNotion(models.Model):
 
     def __str__(self):
         return f"prompt {self.section} — {self.notion}"
+
+# Accès de service « contenus pédagogiques » (jetons, versions, journal).
+from .models_contenu import JetonContenu, JournalContenu, VersionLecon  # noqa: E402,F401

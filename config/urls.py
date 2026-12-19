@@ -35,6 +35,7 @@ urlpatterns = [
     path('api/eleve/communication/', include('communications.eleve_urls')),
     path('api/auth/mot-de-passe-oublie/', include('recuperation.urls')),
     path('api/eleve/', include('programme.eleve_urls')),
+    path('api/contenu/', include('programme.contenu_urls')),
     path('api/vendeur/', include('comptes.vendeur_urls')),
     # PUBLIC (webhook NITA, voir comptes.nita_views.NitaCallbackView) —
     # préfixe séparé de /api/eleve/, jamais protégé par IsEleveActif.

@@ -11,7 +11,10 @@ le 404 générique de get_object(), sans jamais confirmer qu'il existe ailleurs
 
 GET /api/eleve/mon-programme/     → programmes de SA classe (liste plate)
 GET /api/eleve/programmes/{id}/   → arbre d'UN de ses programmes, filtré
-GET /api/eleve/lecons/{id}/       → contenu complet d'UNE leçon publiée de SA classe
+GET /api/eleve/lecons/{id}/       → contenu complet d'UNE leçon publiée de SA classe (téléchargement hors-ligne)
+GET /api/eleve/lecons/{id}/resume/            → identité, menu, droits, objectifs, catalogue des exercices (ouverture de la page)
+GET /api/eleve/lecons/{id}/rubriques/{cle}/   → le texte d'UNE rubrique (chargement progressif)
+GET /api/eleve/lecons/{id}/exercices/{ex}/    → l'énoncé d'UN exercice ; .../corrige/ → sa correction (droit vérifié ici)
 GET /api/eleve/mes-lecons/        → (optionnel) liste plate des leçons publiées de SA classe
 GET /api/eleve/glossaire/{slug}/  → un terme du glossaire (public pour tout élève actif)
 GET /api/eleve/glossaire/?slugs=  → plusieurs termes en un appel (?slugs=a,b,c)
@@ -21,8 +24,14 @@ pour son CONTENU (définition/exemple, voir TermeGlossaireEleveSerializer) —
 seul le lien vers une leçon reste soumis à cette règle.
 """
 
+import logging
+import time
+
 from django.db.models import Count, Q
+from django.http import Http404
 from rest_framework.generics import ListAPIView, RetrieveAPIView
+from rest_framework.response import Response
+from rest_framework.views import APIView
 
 from comptes.permissions import IsEleveActif
 
@@ -33,7 +42,11 @@ from .eleve_serializers import (
     ProgrammeEleveSerializer,
     TermeGlossaireEleveSerializer,
 )
+from . import eleve_rubriques as rub
 from .models import Lecon, Programme, TermeGlossaire
+
+journal = logging.getLogger("fahimta.eleve")
+SEUIL_LENT_SECONDES = 1.5
 
 _LECON_LIEE_SELECT_RELATED = (
     "lecon_liee",
@@ -186,3 +199,107 @@ class TermeGlossaireEleveListeView(ListAPIView):
         if not slugs:
             return TermeGlossaire.objects.none()
         return TermeGlossaire.objects.filter(slug__in=slugs).select_related(*_LECON_LIEE_SELECT_RELATED)
+
+
+# --- Chargement progressif : une requête légère par action de l'élève (voir eleve_rubriques.py) ---
+
+class LeconEleveProgressiveBase(APIView):
+    """Même périmètre que LeconEleveDetailView : leçon PUBLIÉE de SA classe, sinon 404 générique."""
+
+    permission_classes = [IsEleveActif]
+    nom_action = ""
+
+    def lecon(self, id_):
+        user = self.request.user
+        try:
+            return (
+                Lecon.objects.filter(
+                    statut=Lecon.Statut.PUBLIE,
+                    notion__chapitre__theme__programme__niveau_id=user.niveau_id,
+                    notion__chapitre__theme__programme__serie_id=user.serie_id,
+                )
+                .select_related(
+                    "notion", "notion__chapitre", "notion__chapitre__theme", "notion__chapitre__theme__programme",
+                    "notion__chapitre__theme__programme__matiere", "notion__chapitre__theme__programme__niveau",
+                    "notion__chapitre__theme__programme__serie",
+                )
+                .prefetch_related("exercices", "videos", "ressources")
+                .get(pk=id_)
+            )
+        except Lecon.DoesNotExist:
+            raise Http404
+
+    def repondre(self, debut: float, charge: dict, status: int = 200, **extra_journal) -> Response:
+        duree = time.monotonic() - debut
+        niveau = logging.WARNING if duree > SEUIL_LENT_SECONDES else logging.INFO
+        journal.log(niveau, "%s lecon=%s duree=%.3fs statut=%s %s", self.nom_action, self.kwargs.get("id"), duree, status,
+                    " ".join(f"{k}={v}" for k, v in extra_journal.items()))
+        reponse = Response(charge, status=status)
+        reponse["Cache-Control"] = "private, no-store"  # jamais de cache HTTP partagé : contenu soumis aux droits
+        return reponse
+
+
+class LeconEleveResumeView(LeconEleveProgressiveBase):
+    """GET /api/eleve/lecons/{id}/resume/"""
+
+    nom_action = "lecon.resume"
+
+    def get(self, request, id):
+        debut = time.monotonic()
+        lecon = self.lecon(id)
+        from .eleve_serializers import LeconEleveSerializer
+
+        notion = LeconEleveSerializer().get_notion(lecon)
+        charge = rub.resume_lecon(lecon, request.user, notion)
+        return self.repondre(debut, charge, nb_exercices=len(charge["exercices"]))
+
+
+class LeconEleveRubriqueView(LeconEleveProgressiveBase):
+    """GET /api/eleve/lecons/{id}/rubriques/{cle}/ — texte d'UNE rubrique, déjà vidé si elle est verrouillée."""
+
+    nom_action = "lecon.rubrique"
+
+    def get(self, request, id, cle):
+        debut = time.monotonic()
+        if cle not in rub.RUBRIQUES:
+            raise Http404
+        lecon = self.lecon(id)
+        _droits, ok = rub.droits_de(lecon, request.user)
+        texte, verrouille = rub.texte_rubrique(lecon, cle, ok)
+        charge = {"cle": cle, "contenu": texte, "verrouille": verrouille}
+        if cle == "examen":
+            charge["sujet_corrige_verrouille"] = not ok["sujet_corrige"]
+        return self.repondre(debut, charge, rubrique=cle, caracteres=len(texte))
+
+
+class LeconEleveExerciceView(LeconEleveProgressiveBase):
+    """GET /api/eleve/lecons/{id}/exercices/{exercice}/ — énoncé d'un exercice (vide s'il est verrouillé)."""
+
+    nom_action = "lecon.exercice"
+
+    def get(self, request, id, exercice):
+        debut = time.monotonic()
+        lecon = self.lecon(id)
+        e = rub.exercice_de(lecon, exercice)
+        if e is None:
+            raise Http404
+        charge = rub.enonce_exercice(lecon, e, request.user)
+        return self.repondre(debut, charge, exercice=exercice, caracteres=len(charge["enonce"]))
+
+
+class LeconEleveCorrigeView(LeconEleveProgressiveBase):
+    """GET /api/eleve/lecons/{id}/exercices/{exercice}/corrige/ — 403 sans le droit : le texte n'est jamais envoyé."""
+
+    nom_action = "lecon.corrige"
+
+    def get(self, request, id, exercice):
+        debut = time.monotonic()
+        lecon = self.lecon(id)
+        e = rub.exercice_de(lecon, exercice)
+        if e is None:
+            raise Http404
+        charge, verrouille = rub.corrige_exercice(lecon, e, request.user)
+        if verrouille:
+            return self.repondre(debut, {"detail": "Cette correction est réservée aux abonnés.", "corrige_verrouille": True},
+                                 status=403, exercice=exercice)
+        return self.repondre(debut, charge, exercice=exercice, caracteres=len(charge["corrige"]))

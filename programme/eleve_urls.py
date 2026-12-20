@@ -4,7 +4,11 @@ from comptes.nita_views import AnnulerPaiementNitaView, EtatNitaView, InitierPai
 from comptes.views import ActiverCarteView, MesCartesEleveView, ProfilEleveView
 
 from .eleve_views import (
+    LeconEleveCorrigeView,
     LeconEleveDetailView,
+    LeconEleveExerciceView,
+    LeconEleveResumeView,
+    LeconEleveRubriqueView,
     MesLeconsView,
     MonProgrammeView,
     ProgrammeDetailEleveView,
@@ -23,6 +27,11 @@ urlpatterns = [
     path("mon-programme/", MonProgrammeView.as_view(), name="mon-programme"),
     path("programmes/<int:id>/", ProgrammeDetailEleveView.as_view(), name="programme-detail"),
     path("lecons/<int:id>/", LeconEleveDetailView.as_view(), name="lecon-detail"),
+    # Chargement progressif (voir eleve_rubriques.py) : résumé, une rubrique, un exercice, une correction.
+    path("lecons/<int:id>/resume/", LeconEleveResumeView.as_view(), name="lecon-resume"),
+    path("lecons/<int:id>/rubriques/<str:cle>/", LeconEleveRubriqueView.as_view(), name="lecon-rubrique"),
+    path("lecons/<int:id>/exercices/<int:exercice>/", LeconEleveExerciceView.as_view(), name="lecon-exercice"),
+    path("lecons/<int:id>/exercices/<int:exercice>/corrige/", LeconEleveCorrigeView.as_view(), name="lecon-corrige"),
     path("mes-lecons/", MesLeconsView.as_view(), name="mes-lecons"),
     # Réception + validation seule d'un exercice déposé (voir exercice_views.py).
     path("resoudre/", DepotExerciceView.as_view(), name="resoudre"),

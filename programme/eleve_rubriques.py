@@ -8,6 +8,7 @@ leçon 21), que le navigateur devait télécharger, analyser puis rendre ensembl
   GET /api/eleve/lecons/{id}/rubriques/{cle}/             le texte d'UNE rubrique
   GET /api/eleve/lecons/{id}/exercices/{exercice}/        l'énoncé d'UN exercice
   GET /api/eleve/lecons/{id}/exercices/{exercice}/corrige/ la correction d'UN exercice, après action explicite
+  GET /api/eleve/lecons/{id}/glossaire/                   catalogue COMPACT des termes de la leçon (définition à la demande)
 
 Les règles de verrouillage sont CELLES de LeconEleveSerializer (même source de vérité : acces.py) : ici comme là, c'est
 le serveur qui vide ou refuse un contenu verrouillé, jamais le front qui le masque. L'ancien endpoint complet reste en
@@ -17,7 +18,7 @@ place : il sert au téléchargement volontaire d'une leçon pour la lecture hors
 import re
 
 from .acces import CLES_ACCES, acces_exercice, droits_lecon, rubriques_accessibles
-from .models import Exercice, Lecon
+from .models import Exercice, Lecon, TermeGlossaire
 
 # clé d'URL → (champ du modèle Lecon, clé de droit d'accès)
 RUBRIQUES = {
@@ -102,6 +103,55 @@ def catalogue_exercices(lecon: Lecon, droits: dict, ok: dict, user) -> list[dict
     return sortie
 
 
+_MARQUEUR = re.compile(r"\[\[([a-z0-9][a-z0-9-]*)(?:\|[^\]]*)?\]\]", re.IGNORECASE)
+_EN_CLAIR = re.compile(r"\*\*En clair\.\*\*\s*(.+?)(?:\n\s*\n|$)", re.DOTALL)
+COURT_MAX = 220
+
+
+def _textes_de(lecon: Lecon):
+    for champ in ("histoire", "objectifs_pedagogiques", "prerequis_texte", "cours_redige", "demonstrations", "a_retenir",
+                  "sujet_examen", "simuler_pour_comprendre", "pour_aller_plus_loin"):
+        yield getattr(lecon, champ) or ""
+    for e in lecon.exercices.all():
+        yield e.enonce or ""
+        yield e.corrige or ""
+
+
+def termes_de_la_lecon(lecon: Lecon) -> list[TermeGlossaire]:
+    """Termes rattachés à la leçon (lecon_liee) ou cités par [[slug]] dans l'un de ses textes — un terme du glossaire
+    est public pour tout élève actif : connaître son nom ne révèle rien d'un contenu verrouillé."""
+    cites = {m.lower() for t in _textes_de(lecon) for m in _MARQUEUR.findall(t)}
+    from django.db.models import Q
+
+    return list(TermeGlossaire.objects.filter(Q(lecon_liee=lecon) | Q(slug__in=cites)).order_by("terme"))
+
+
+def _court(definition: str) -> str:
+    """Une phrase d'accroche pour la carte compacte : le paragraphe « En clair. » s'il existe, sinon le début."""
+    m = _EN_CLAIR.search(definition or "")
+    texte = m.group(1) if m else re.sub(r"^\*\*[^*]+\*\*\s*", "", (definition or "").strip())
+    texte = _MARQUEUR.sub(lambda x: x.group(0).split("|")[-1].strip("[]") if "|" in x.group(0) else x.group(1), texte)
+    texte = re.sub(r"\s+", " ", texte.replace("**", "")).strip()
+    if len(texte) <= COURT_MAX:
+        return texte
+    coupe = texte[:COURT_MAX]
+    coupe = coupe[: max(coupe.rfind(" "), 40)]
+    if coupe.count("$") % 2:
+        coupe = coupe[: coupe.rfind("$")]
+    return coupe.rstrip() + " …"
+
+
+def catalogue_glossaire(lecon: Lecon, user) -> list[dict]:
+    """Catalogue compact (sans définition complète : elle s'ouvre à la demande via /api/eleve/glossaire/{slug}/)."""
+    _droits, ok = droits_de(lecon, user)
+    if not ok["glossaire"]:
+        return []
+    return [
+        {"slug": t.slug, "terme": t.terme, "court": _court(t.definition), "propre": t.lecon_liee_id == lecon.pk}
+        for t in termes_de_la_lecon(lecon)
+    ]
+
+
 def resume_lecon(lecon: Lecon, user, notion: dict) -> dict:
     """Ce que la page charge à l'ouverture : AUCUN texte de rubrique sauf les objectifs (présentation de la leçon)."""
     droits, ok = droits_de(lecon, user)
@@ -120,6 +170,7 @@ def resume_lecon(lecon: Lecon, user, notion: dict) -> dict:
         "verrouille": not ok["cours"],
         "acces": {k: {"premium": droits[k] == "premium", "verrouille": not ok[k]} for k in CLES_ACCES},
         "sujet_corrige_verrouille": sujet_corrige_verrouille,
+        "glossaire_nb": len(termes_de_la_lecon(lecon)) if ok["glossaire"] else 0,
         "exercices": catalogue_exercices(lecon, droits, ok, user),
         "videos": [{"titre": v.titre, "url": v.url, "description": v.description, "ordre": v.ordre} for v in lecon.videos.all()] if ok["cours"] else [],
         "ressources": [{"titre": r.titre, "url": r.url, "ordre": r.ordre} for r in lecon.ressources.all()] if ok["cours"] else [],

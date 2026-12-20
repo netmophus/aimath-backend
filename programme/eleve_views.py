@@ -272,6 +272,18 @@ class LeconEleveRubriqueView(LeconEleveProgressiveBase):
         return self.repondre(debut, charge, rubrique=cle, caracteres=len(texte))
 
 
+class LeconEleveGlossaireView(LeconEleveProgressiveBase):
+    """GET /api/eleve/lecons/{id}/glossaire/ — catalogue compact des termes de la leçon (gratuit)."""
+
+    nom_action = "lecon.glossaire"
+
+    def get(self, request, id):
+        debut = time.monotonic()
+        lecon = self.lecon(id)
+        termes = rub.catalogue_glossaire(lecon, request.user)
+        return self.repondre(debut, {"termes": termes}, termes=len(termes))
+
+
 class LeconEleveExerciceView(LeconEleveProgressiveBase):
     """GET /api/eleve/lecons/{id}/exercices/{exercice}/ — énoncé d'un exercice (vide s'il est verrouillé)."""
 

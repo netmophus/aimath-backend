@@ -7,6 +7,7 @@ from .eleve_views import (
     LeconEleveCorrigeView,
     LeconEleveDetailView,
     LeconEleveExerciceView,
+    LeconEleveGlossaireView,
     LeconEleveResumeView,
     LeconEleveRubriqueView,
     MesLeconsView,
@@ -30,6 +31,7 @@ urlpatterns = [
     # Chargement progressif (voir eleve_rubriques.py) : résumé, une rubrique, un exercice, une correction.
     path("lecons/<int:id>/resume/", LeconEleveResumeView.as_view(), name="lecon-resume"),
     path("lecons/<int:id>/rubriques/<str:cle>/", LeconEleveRubriqueView.as_view(), name="lecon-rubrique"),
+    path("lecons/<int:id>/glossaire/", LeconEleveGlossaireView.as_view(), name="lecon-glossaire"),
     path("lecons/<int:id>/exercices/<int:exercice>/", LeconEleveExerciceView.as_view(), name="lecon-exercice"),
     path("lecons/<int:id>/exercices/<int:exercice>/corrige/", LeconEleveCorrigeView.as_view(), name="lecon-corrige"),
     path("mes-lecons/", MesLeconsView.as_view(), name="mes-lecons"),

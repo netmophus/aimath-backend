@@ -9,7 +9,7 @@ from comptes.models import User
 
 from .acces import POLITIQUE_DEFAUT
 from .eleve_rubriques import meta_exercice
-from .models import Chapitre, Cycle, Exercice, Lecon, Matiere, Niveau, Notion, Programme, Serie, Theme
+from .models import Chapitre, Cycle, Exercice, Lecon, Matiere, Niveau, Notion, Programme, Serie, TermeGlossaire, Theme
 
 SUJET = "## Exercice 1\nÉnoncé du sujet.\n\n## Corrigé\n\n### Exercice 1\nSOLUTION-SECRETE-SUJET"
 ENONCE = ("### Résoudre $15x+12y=3$\n\n**Niveau :** moyen — **Durée indicative :** 30 minutes — **Barème indicatif :** 10 points\n\n"
@@ -114,3 +114,21 @@ class ChargementProgressifTests(TestCase):
     def test_meta_exercice_sans_format_riche(self):
         self.assertEqual(meta_exercice("### Exercice : Calcul du PGCD\n\nOn considère."), {"titre": "Calcul du PGCD", "duree": "", "competences": ""})
         self.assertEqual(meta_exercice("Pas de titre")["titre"], "")
+
+    def test_catalogue_glossaire_termes_lies_et_cites_sans_definition_complete(self):
+        TermeGlossaire.objects.create(
+            terme="PGCD", slug="pgcd", definition="**Définition.** DEFINITION-LONGUE-SECRETE-PAS-TRANSMISE.\n\n**En clair.** Le plus grand diviseur commun, une phrase.\n\n**Notation.** autre")
+        TermeGlossaire.objects.create(terme="Lié", slug="lie", definition="Définition liée.", lecon_liee=self.lecon)
+        TermeGlossaire.objects.create(terme="Étranger", slug="etranger", definition="Non cité, non lié.")
+        r = self.get(self.libre, "glossaire/")
+        self.assertEqual(r.status_code, 200)
+        termes = {t["slug"]: t for t in r.json()["termes"]}
+        self.assertEqual(set(termes), {"pgcd", "lie"})  # pgcd cité dans l'histoire, lie rattaché, étranger absent
+        self.assertEqual(termes["pgcd"]["court"], "Le plus grand diviseur commun, une phrase.")
+        self.assertFalse(termes["pgcd"]["propre"])
+        self.assertTrue(termes["lie"]["propre"])
+        self.assertNotIn("DEFINITION-LONGUE", str(r.json()))
+        self.assertEqual(self.get(self.libre, "resume/").json()["glossaire_nb"], 2)
+
+    def test_catalogue_glossaire_perimetre_de_classe(self):
+        self.assertEqual(self.get(self.autre, "glossaire/").status_code, 404)
